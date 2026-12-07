@@ -169,6 +169,17 @@ class DemoApplicationTests {
         mvc.perform(delete(path).session(other).with(csrf())).andExpect(status().isNotFound());
         mvc.perform(get(path).session(me)).andExpect(jsonPath("$.name").value("Seminar"));
     }
+    @Test void legacyTitleIsWrittenOnCreateAndUpdate() throws Exception {
+        var session = signedIn();
+        var response = mvc.perform(postJson("/todos", Map.of("name", "Seminar")).session(session))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        long id = json.readTree(response.getContentAsString()).get("id").asLong();
+        assertThat(tasks.findById(id).orElseThrow().title).isEqualTo("Seminar");
+        mvc.perform(put("/todos/" + id).session(session).with(csrf())
+                .contentType("application/json").content("{\"name\":\"Seminar bearbeiten\"}"))
+                .andExpect(status().isOk());
+        assertThat(tasks.findById(id).orElseThrow().title).isEqualTo("Seminar bearbeiten");
+    }
     @Test void csrfRequiredAndLogoutInvalidates() throws Exception {
         var session = signedIn();
         mvc.perform(post("/todos").session(session)).andExpect(status().isForbidden());
