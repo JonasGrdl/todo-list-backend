@@ -17,6 +17,7 @@ public class Task {
     @Column(length = 2000)
     String description;
     boolean done;
+    @Convert(converter = TaskPriorityConverter.class)
     String priority;
     LocalDate dueDate;
     Instant createdAt;
@@ -29,6 +30,6 @@ public class Task {
     @PrePersist @PreUpdate
     void synchronizeLegacyColumns() {
         title = name;
-        status = statusFromDone();
+        status = done ? "DONE" : "OPEN";
     }
 }
