@@ -10,10 +10,9 @@ public class Task {
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "owner_id", updatable = false)
     Account owner;
     String name;
-    // Existing Render databases still require the original title column.
-    String title;
-    @PrePersist @PreUpdate
-    void synchronizeTitle() { title = name; }
+    // The existing Render schema requires both legacy columns on writes.
+    private String title;
+    private String status;
 
     @Column(length = 2000)
     String description;
@@ -22,4 +21,14 @@ public class Task {
     LocalDate dueDate;
     Instant createdAt;
     Instant updatedAt;
+
+    String statusFromDone() {
+        return done ? "erledigt" : "offen";
+    }
+
+    @PrePersist @PreUpdate
+    void synchronizeLegacyColumns() {
+        title = name;
+        status = statusFromDone();
+    }
 }

@@ -7,9 +7,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.*;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -30,6 +32,7 @@ class DemoApplicationTests {
     @Autowired ObjectMapper json;
     @Autowired Accounts accounts;
     @Autowired TaskRepository tasks;
+    @Autowired JdbcTemplate jdbc;
     @MockitoBean Mailer mail;
     @MockitoBean Clock clock;
     MockMvc mvc;
@@ -169,16 +172,30 @@ class DemoApplicationTests {
         mvc.perform(delete(path).session(other).with(csrf())).andExpect(status().isNotFound());
         mvc.perform(get(path).session(me)).andExpect(jsonPath("$.name").value("Seminar"));
     }
-    @Test void legacyTitleIsWrittenOnCreateAndUpdate() throws Exception {
+    @Test
+    @Sql(statements = {
+        "ALTER TABLE task ALTER COLUMN title SET NOT NULL",
+        "ALTER TABLE task ALTER COLUMN status SET NOT NULL"
+    })
+    @Sql(statements = {
+        "ALTER TABLE task ALTER COLUMN title DROP NOT NULL",
+        "ALTER TABLE task ALTER COLUMN status DROP NOT NULL"
+    }, executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+    void legacyColumnsAreWrittenOnCreateAndUpdate() throws Exception {
         var session = signedIn();
         var response = mvc.perform(postJson("/todos", Map.of("name", "Seminar")).session(session))
-                .andExpect(status().isCreated()).andReturn().getResponse();
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("offen"))
+                .andReturn().getResponse();
         long id = json.readTree(response.getContentAsString()).get("id").asLong();
-        assertThat(tasks.findById(id).orElseThrow().title).isEqualTo("Seminar");
+        String legacyColumns = "select title, status from task where id = ?";
+        assertThat(jdbc.queryForMap(legacyColumns, id)).containsEntry("title", "Seminar")
+                .containsEntry("status", "offen");
         mvc.perform(put("/todos/" + id).session(session).with(csrf())
-                .contentType("application/json").content("{\"name\":\"Seminar bearbeiten\"}"))
-                .andExpect(status().isOk());
-        assertThat(tasks.findById(id).orElseThrow().title).isEqualTo("Seminar bearbeiten");
+                .contentType("application/json")
+                .content(json.writeValueAsString(Map.of("name", "Seminar bearbeiten", "status", "erledigt"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.done").value(true));
+        assertThat(jdbc.queryForMap(legacyColumns, id)).containsEntry("title", "Seminar bearbeiten")
+                .containsEntry("status", "erledigt");
     }
     @Test void csrfRequiredAndLogoutInvalidates() throws Exception {
         var session = signedIn();

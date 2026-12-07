@@ -15,7 +15,7 @@ class TaskService {
     record View(long id, String name, String description, String priority, String status, boolean done,
                 LocalDate dueDate, Instant createdAt, Instant updatedAt) {
         View(Task t) {
-            this(t.id, t.name, t.description, t.priority, t.done ? "erledigt" : "offen", t.done,
+            this(t.id, t.name, t.description, t.priority, t.statusFromDone(), t.done,
                     t.dueDate, t.createdAt, t.updatedAt);
         }
     }
