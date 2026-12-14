@@ -25,4 +25,25 @@ interface TaskRepository extends JpaRepository<Task, Long> {
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("update Task t set t.category = null where t.category.id = :id")
     void clearCategory(@Param("id") long id);
+
+    // Sichtbar = eigene Aufgaben ODER Aufgaben einer Gruppe, in der der Nutzer AKTIVES Mitglied ist
+    // (nur eingeladen reicht nicht). Parameter per Bindung, nie per String-Bau.
+    @Query("select t from Task t where t.ownerId = :me or t.teamId in "
+            + "(select m.teamId from Membership m where m.accountId = :me and m.status = 'active')")
+    List<Task> findVisible(@Param("me") UUID me);
+
+    // Wie oben, aber nur eine Aufgabe; leer = nicht vorhanden oder nicht sichtbar (beides gleich -> 404).
+    @Query("select t from Task t where t.id = :id and (t.ownerId = :me or t.teamId in "
+            + "(select m.teamId from Membership m where m.accountId = :me and m.status = 'active'))")
+    Optional<Task> findVisible(@Param("id") long id, @Param("me") UUID me);
+
+    // Hebt das Teilen für alle Aufgaben einer Gruppe auf (vor dem Löschen der Gruppe). Flush/Clear wie clearCategory.
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Task t set t.team = null where t.teamId = :team")
+    void clearTeam(@Param("team") long team);
+
+    // Hebt das Teilen nur für die Aufgaben eines Mitglieds in dieser Gruppe auf (beim Verlassen/Entfernen).
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Task t set t.team = null where t.teamId = :team and t.ownerId = :owner")
+    void clearTeamForOwner(@Param("team") long team, @Param("owner") UUID owner);
 }

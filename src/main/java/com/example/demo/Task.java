@@ -11,6 +11,17 @@ public class Task {
     Long id;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "owner_id", updatable = false)
     Account owner;
+    // Nur-Lese-Spiegel von owner_id (LAZY-Proxy-Falle, siehe categoryId). Wird beim Anlegen vom Service
+    // mitgesetzt, damit "mine" auch direkt nach dem Speichern stimmt.
+    @Column(name = "owner_id", insertable = false, updatable = false)
+    UUID ownerId;
+    // Gruppe, mit der die Aufgabe geteilt ist (optional, null = nicht geteilt). LAZY; die Spalte ist nullable,
+    // damit ddl-auto=update sie auch bei Bestandsdaten anlegen kann.
+    @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "team_id")
+    Team team;
+    // Nur-Lese-Spiegel von team_id; geschrieben wird nur über "team" (der Service setzt beides).
+    @Column(name = "team_id", insertable = false, updatable = false)
+    Long teamId;
     // Liste, zu der die Aufgabe gehört (optional). LAZY, damit die Liste nicht bei jeder Aufgabe mitgeladen wird.
     // Die Spalte category_id ist bewusst nullable: ddl-auto=update muss sie auch bei Bestandsdaten anlegen können.
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "category_id")

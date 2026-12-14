@@ -41,8 +41,11 @@ class TeamService {
     private final Memberships memberships;
     private final Accounts accounts;
     private final Clock clock;
+    private final TaskRepository tasks;
 
-    TeamService(Teams teams, Memberships memberships, Accounts accounts, Clock clock, Limits limits) {
+    TeamService(Teams teams, Memberships memberships, Accounts accounts, Clock clock, Limits limits,
+                TaskRepository tasks) {
+        this.tasks = tasks;
         this.limits = limits;
         this.teams = teams;
         this.memberships = memberships;
@@ -145,6 +148,8 @@ class TeamService {
     /** Löscht eine Gruppe samt aller Mitgliedschaften und Einladungen (nur Leitung). */
     public void delete(UUID me, long id) {
         requireOwner(active(me, id));
+        // Aufgaben bleiben erhalten, nur das Teilen endet (sonst scheitert der Fremdschlüssel task.team_id).
+        tasks.clearTeam(id);
         memberships.deleteAll(memberships.findByTeamId(id));
         // Mitgliedschaften zuerst in die DB schreiben, sonst verletzt das Löschen der Gruppe den Fremdschlüssel.
         memberships.flush();
@@ -225,6 +230,8 @@ class TeamService {
                 .orElseThrow(() -> new ApiError(404, "Mitglied nicht gefunden."));
         if ("owner".equals(m.role)) throw new ApiError(400, OWNER_STAYS);
         memberships.delete(m);
+        // Nur bei angenommener Mitgliedschaft gibt es Aufgaben; reine Einladungen haben keinen Account.
+        if (m.accountId != null) tasks.clearTeamForOwner(id, m.accountId);
     }
 
     /** Verlässt die Gruppe; die Leitung kann das nicht. */
@@ -232,5 +239,7 @@ class TeamService {
         Membership m = active(me, id);
         if ("owner".equals(m.role)) throw new ApiError(400, OWNER_STAYS);
         memberships.delete(m);
+        // Eigene geteilte Aufgaben werden privat; der Zugriff auf fremde endet durch die Sichtbarkeitsabfrage.
+        tasks.clearTeamForOwner(id, me);
     }
 }

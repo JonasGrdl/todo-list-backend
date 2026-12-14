@@ -37,7 +37,12 @@ class AccountDeletion {
         tasks.deleteAll(tasks.findByOwner_Id(id));
         // Gruppen: erst alle Mitgliedschaften der geleiteten Gruppen, dann die Gruppen selbst
         // (Fremdschlüssel!). Danach die eigenen Mitgliedschaften in fremden Gruppen. T23 verfeinert das.
-        for (Team t : teams.findByOwnerId(id)) memberships.deleteAll(memberships.findByTeamId(t.id));
+        // Aufgaben anderer Mitglieder, die mit einer geleiteten Gruppe geteilt sind, werden erst privat
+        // (sonst verletzt das Löschen der Gruppe den Fremdschlüssel task.team_id).
+        for (Team t : teams.findByOwnerId(id)) {
+            tasks.clearTeam(t.id);
+            memberships.deleteAll(memberships.findByTeamId(t.id));
+        }
         memberships.deleteAll(memberships.findByAccountId(id));
         // Offene Einladungen an die eigene Adresse (noch ohne Account-Verknüpfung) gehen mit weg.
         accounts.findById(id).ifPresent(a -> memberships.deleteAll(memberships.findByEmailAndStatus(a.email, "invited")));

@@ -12,7 +12,7 @@ import jakarta.validation.constraints.*;
 class TaskService {
     record Draft(@NotBlank @Size(max=120) String name, @Size(max=2000) String description,
                  @Pattern(regexp="niedrig|mittel|hoch") String priority,
-                 @Pattern(regexp="offen|erledigt") String status, LocalDate dueDate, Boolean done, Long categoryId,
+                 @Pattern(regexp="offen|erledigt") String status, LocalDate dueDate, Boolean done, Long categoryId, Long teamId,
                  @Pattern(regexp="daily|weekly|monthly|yearly") String recurrence,
                  @Valid @Size(max=50) List<SubtaskDraft> subtasks,
                  // Ort als Freitext, höchstens 200 Zeichen. Koordinaten: Breite -90..90, Länge -180..180 Grad.
@@ -25,12 +25,15 @@ class TaskService {
     record View(long id, String name, String description, String priority, String status, boolean done,
                 LocalDate dueDate, Instant createdAt, Instant updatedAt, Long categoryId,
                 String recurrence, Instant lastCompletedAt, List<SubtaskView> subtasks,
-                String location, Double latitude, Double longitude) {
-        View(Task t) {
+                String location, Double latitude, Double longitude,
+                Long teamId, String teamName, boolean mine) {
+        // categoryId nur für den Ersteller: Listen sind privat und gehören nicht in fremde Antworten.
+        View(Task t, UUID me, Map<Long, String> teamNames) {
             this(t.id, t.name, t.description, t.priority, t.done ? "erledigt" : "offen", t.done,
-                    t.dueDate, t.createdAt, t.updatedAt, t.categoryId, t.recurrence, t.lastCompletedAt,
+                    t.dueDate, t.createdAt, t.updatedAt, me.equals(t.ownerId) ? t.categoryId : null, t.recurrence, t.lastCompletedAt,
                     t.subtasks.stream().map(s -> new SubtaskView(s.title, s.done)).toList(),
-                    t.location, t.latitude, t.longitude);
+                    t.location, t.latitude, t.longitude,
+                    t.teamId, t.teamId == null ? null : teamNames.get(t.teamId), me.equals(t.ownerId));
         }
     }
     /** Zeitzone für "heute": Termine sind Kalendertage in Deutschland, nicht in UTC. */
@@ -39,32 +42,57 @@ class TaskService {
     private final Accounts accounts;
     private final Categories categories;
     private final Clock clock;
-    TaskService(TaskRepository tasks, Accounts accounts, Categories categories, Clock clock) {
+    private final Teams teams;
+    private final Memberships memberships;
+    TaskService(TaskRepository tasks, Accounts accounts, Categories categories, Clock clock,
+                Teams teams, Memberships memberships) {
+        this.teams = teams;
+        this.memberships = memberships;
         this.categories = categories;
         this.tasks = tasks;
         this.accounts = accounts;
         this.clock = clock;
     }
-    private Task owned(UUID owner, long id) {
-        return tasks.findByIdAndOwner_Id(id, owner).orElseThrow(() -> new ApiError(404, "Aufgabe nicht gefunden."));
+    /** Sichtbare Aufgabe (eigene oder aktive Gruppe), sonst 404 - für Fremde und Nichtexistente gleich. */
+    private Task visible(UUID me, long id) {
+        return tasks.findVisible(id, me).orElseThrow(() -> new ApiError(404, "Aufgabe nicht gefunden."));
     }
     /**
-     * Lädt eine Aufgabe zum Ändern mit Schreibsperre und prüft erst danach den Besitzer. Existiert die Aufgabe
-     * nicht oder gehört sie jemand anderem, kommt in beiden Fällen dasselbe 404 (keine Information über fremde IDs).
-     * Die Prüfung läuft über findByIdAndOwner_Id; die Aufgabe liegt schon im Persistence-Context, es ist dasselbe
-     * Objekt. (t.owner direkt zu lesen wäre ein LAZY-Proxy, dessen Feld id leer ist.)
+     * Lädt eine Aufgabe zum Ändern mit Schreibsperre und prüft erst danach die Sichtbarkeit (Lock, dann
+     * Prüfung: so sehen zwei gleichzeitige Abschlüsse nacheinander den neuen Stand). Sichtbar heißt Ersteller
+     * oder aktives Gruppenmitglied, damit Mitglieder abschließen können. Die Aufgabe liegt schon im
+     * Persistence-Context, findVisible liefert dasselbe Objekt (kein Proxy-Zugriff auf t.owner nötig).
      */
-    private Task lockedOwned(UUID owner, long id) {
+    private Task lockedVisible(UUID me, long id) {
         Task t = tasks.lock(id).orElseThrow(() -> new ApiError(404, "Aufgabe nicht gefunden."));
-        owned(owner, id);
+        visible(me, id);
         return t;
     }
-    public List<View> list(UUID owner) { return tasks.findByOwner_Id(owner).stream().map(View::new).toList(); }
-    public View get(UUID owner, long id) { return new View(owned(owner, id)); }
+    // Namen der Gruppen des Aufrufers in einer Abfrage. unproxy: Task.team-Proxys liegen evtl. schon im
+    // Persistence-Context, auf ihnen wäre der Feldzugriff leer.
+    private Map<Long, String> teamNames(UUID me) {
+        List<Long> ids = memberships.findByAccountIdAndStatus(me, "active").stream().map(m -> m.teamId).toList();
+        Map<Long, String> names = new HashMap<>();
+        if (ids.isEmpty()) return names;
+        for (Team t : teams.findAllById(ids)) {
+            Team real = (Team) org.hibernate.Hibernate.unproxy(t);
+            names.put(real.id, real.name);
+        }
+        return names;
+    }
+    @Transactional(readOnly = true)
+    public List<View> list(UUID me) {
+        Map<Long, String> names = teamNames(me);
+        return tasks.findVisible(me).stream().map(t -> new View(t, me, names)).toList();
+    }
+    @Transactional(readOnly = true)
+    public View get(UUID me, long id) { return new View(visible(me, id), me, teamNames(me)); }
     public View save(UUID owner, Long id, Draft d) {
         // Update: erst sperren, dann alte Werte lesen (sonst könnten zwei Abschlüsse gleichzeitig denselben alten Stand sehen)
-        Task t = id == null ? new Task() : lockedOwned(owner, id);
+        Task t = id == null ? new Task() : lockedVisible(owner, id);
         boolean isNew = id == null;
+        // Nur der Ersteller ändert Gruppe und Liste; neue Aufgaben gehören immer dem Aufrufer.
+        boolean creator = isNew || owner.equals(t.ownerId);
         boolean wasDone = t.done;
         String oldRule = t.recurrence;
         LocalDate oldDue = t.dueDate;
@@ -83,6 +111,7 @@ class TaskService {
         t.updatedAt = clock.instant();
         if (id == null) {
             t.owner = accounts.getReferenceById(owner);
+            t.ownerId = owner;
             t.createdAt = t.updatedAt;
         }
         t.name = d.name().strip();
@@ -115,16 +144,30 @@ class TaskService {
         } else if (t.recurrenceAnchor == null) {
             t.recurrenceAnchor = oldDue;
         }
-        // Liste zuordnen: null = keine Liste (volle Ersetzung). Sonst nur eigene Listen; fremde oder
-        // unbekannte ID -> 400, damit man fremde IDs nicht erraten kann. Beziehung und Spiegelfeld gemeinsam setzen.
-        if (d.categoryId() == null) {
-            t.category = null;
-            t.categoryId = null;
-        } else {
-            t.category = categories.findByIdAndOwner_Id(d.categoryId(), owner)
-                    .orElseThrow(() -> new ApiError(400, "Liste nicht gefunden."));
-            t.categoryId = d.categoryId();
+        if (creator) {
+            // Liste zuordnen: null = keine Liste (volle Ersetzung). Sonst nur eigene Listen; fremde oder
+            // unbekannte ID -> 400, damit man fremde IDs nicht erraten kann. Beziehung und Spiegelfeld gemeinsam setzen.
+            if (d.categoryId() == null) {
+                t.category = null;
+                t.categoryId = null;
+            } else {
+                t.category = categories.findByIdAndOwner_Id(d.categoryId(), owner)
+                        .orElseThrow(() -> new ApiError(400, "Liste nicht gefunden."));
+                t.categoryId = d.categoryId();
+            }
+            // Teilen: null = nicht geteilt. Sonst nur mit einer Gruppe, in der man aktives Mitglied ist;
+            // alles andere -> 400 (verrät nicht, ob die Gruppe existiert).
+            if (d.teamId() == null) {
+                t.team = null;
+                t.teamId = null;
+            } else {
+                memberships.findByTeamIdAndAccountIdAndStatus(d.teamId(), owner, "active")
+                        .orElseThrow(() -> new ApiError(400, "Gruppe nicht gefunden."));
+                t.team = teams.getReferenceById(d.teamId());
+                t.teamId = d.teamId();
+            }
         }
+        // Nicht-Ersteller: teamId und categoryId aus dem Draft werden ignoriert, die alten Werte bleiben.
         // Untertasks vollständig ersetzen. Die vorhandene Collection wird geleert und neu befüllt (nicht neu
         // zugewiesen), sonst würde Hibernate bei verwalteten Entities Probleme mit der ersetzten Collection melden.
         // null = keine Untertasks. Titel werden getrimmt; danach leer oder zu lang -> 400.
@@ -145,7 +188,12 @@ class TaskService {
             t.lastCompletedAt = clock.instant();
         }
         // View innerhalb der Transaktion bauen (open-in-view=false): die Untertasks sind LAZY.
-        return new View(tasks.save(t));
+        return new View(tasks.save(t), owner, teamNames(owner));
     }
-    public void delete(UUID owner, long id) { tasks.delete(owned(owner, id)); }
+    public void delete(UUID owner, long id) {
+        Task t = visible(owner, id);
+        // Sichtbar, aber von jemand anderem erstellt: Mitglieder dürfen nicht löschen (403, nicht 404).
+        if (!owner.equals(t.ownerId)) throw new ApiError(403, "Nur wer die Aufgabe erstellt hat, darf sie löschen.");
+        tasks.delete(t);
+    }
 }
