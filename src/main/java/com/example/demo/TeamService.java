@@ -18,6 +18,13 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 class TeamService {
     record Draft(@NotBlank @Size(max = 60) String name) {}
+    // Einzuladende Adresse; der Kompakt-Konstruktor normalisiert wie AuthController (strip + lowercase),
+    // damit "Anna@Example.org " und "anna@example.org" dieselbe Adresse sind.
+    record Invite(@NotBlank @Email @Size(max = 254) String email) {
+        Invite { email = email == null ? null : email.strip().toLowerCase(Locale.ROOT); }
+    }
+    // Eine offene Einladung aus Sicht der eingeladenen Person; invitedBy ist der Anzeigename der Leitung.
+    record InvitationView(long teamId, String teamName, String invitedBy) {}
     // displayName ist bei offenen Einladungen null, damit keine Account-Daten durchsickern.
     record MemberView(long id, String email, String displayName, String role, String status) {}
     // role = Rolle des Aufrufers in dieser Gruppe.
@@ -25,13 +32,18 @@ class TeamService {
 
     static final int LIMIT = 10;
     static final int NAME_MAX = 60;
+    // Höchstzahl Einträge je Gruppe (Leitung, Mitglieder und offene Einladungen zusammen).
+    static final int MEMBER_MAX = 20;
+    static final String OWNER_STAYS = "Die Gruppenleitung kann die Gruppe nur löschen.";
+    private final Limits limits;
 
     private final Teams teams;
     private final Memberships memberships;
     private final Accounts accounts;
     private final Clock clock;
 
-    TeamService(Teams teams, Memberships memberships, Accounts accounts, Clock clock) {
+    TeamService(Teams teams, Memberships memberships, Accounts accounts, Clock clock, Limits limits) {
+        this.limits = limits;
         this.teams = teams;
         this.memberships = memberships;
         this.accounts = accounts;
@@ -137,5 +149,88 @@ class TeamService {
         // Mitgliedschaften zuerst in die DB schreiben, sonst verletzt das Löschen der Gruppe den Fremdschlüssel.
         memberships.flush();
         teams.deleteById(id);
+    }
+
+    /**
+     * Lädt eine Adresse ein (nur Leitung). Reihenfolge bewusst: erst Zugriff (404/403), dann Rate-Limit,
+     * dann Gruppe sperren, damit zwei gleichzeitige Einladungen Limit und Duplikatprüfung nicht umgehen.
+     * Es wird nie nachgesehen, ob zur Adresse ein Account existiert: die Antwort ist immer gleich.
+     */
+    public View invite(UUID me, long id, Invite in) {
+        requireOwner(active(me, id));
+        limits.check("invite:" + me, 30, 3600);
+        Team t = real(teams.lock(id).orElseThrow(() -> new ApiError(404, "Gruppe nicht gefunden.")));
+        if (memberships.findByTeamIdAndEmail(id, in.email()).isPresent())
+            throw new ApiError(409, "Diese Adresse ist bereits eingeladen oder Mitglied.");
+        if (memberships.countByTeamId(id) >= MEMBER_MAX)
+            throw new ApiError(400, "Eine Gruppe hat höchstens 20 Mitglieder.");
+        Membership m = new Membership();
+        m.team = t;
+        m.teamId = t.id;
+        m.email = in.email();
+        m.role = "member";
+        m.status = "invited";
+        m.invitedAt = clock.instant();
+        try {
+            // saveAndFlush: der Unique-Constraint (team_id, email) greift sofort und nicht erst beim Commit.
+            memberships.saveAndFlush(m);
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            throw new ApiError(409, "Diese Adresse ist bereits eingeladen oder Mitglied.");
+        }
+        return views(me, List.of(t)).get(0);
+    }
+
+    // E-Mail-Adresse des eingeloggten Accounts (bereits normalisiert gespeichert).
+    private String emailOf(UUID me) {
+        return real(accounts.findById(me).orElseThrow(() -> new ApiError(401, "Nicht angemeldet."))).email;
+    }
+
+    // Eigene offene Einladung in dieser Gruppe, sonst 404.
+    private Membership myInvitation(UUID me, long teamId) {
+        return memberships.findByTeamIdAndEmail(teamId, emailOf(me))
+                .filter(m -> "invited".equals(m.status))
+                .orElseThrow(() -> new ApiError(404, "Einladung nicht gefunden."));
+    }
+
+    /** Offene Einladungen an die E-Mail-Adresse des Nutzers. */
+    @Transactional(readOnly = true)
+    public List<InvitationView> invitations(UUID me) {
+        List<Membership> open = memberships.findByEmailAndStatus(emailOf(me), "invited");
+        if (open.isEmpty()) return List.of();
+        List<Team> found = teams.findAllById(open.stream().map(m -> m.teamId).toList()).stream().map(TeamService::real).toList();
+        Map<UUID, String> owners = accounts.findAllById(found.stream().map(t -> t.ownerId).collect(Collectors.toSet()))
+                .stream().map(TeamService::real).collect(Collectors.toMap(a -> a.id, a -> a.displayName));
+        return found.stream()
+                .sorted(Comparator.comparing((Team t) -> t.name.toLowerCase(Locale.ROOT)).thenComparing(t -> t.id))
+                .map(t -> new InvitationView(t.id, t.name, owners.get(t.ownerId))).toList();
+    }
+
+    /** Nimmt die eigene Einladung an: Account eintragen, Status active. */
+    public View accept(UUID me, long id) {
+        Membership m = myInvitation(me, id);
+        m.account = real(accounts.findById(me).orElseThrow(() -> new ApiError(401, "Nicht angemeldet.")));
+        m.accountId = me;
+        m.status = "active";
+        Team t = real(teams.findById(id).orElseThrow(() -> new ApiError(404, "Einladung nicht gefunden.")));
+        return views(me, List.of(t)).get(0);
+    }
+
+    /** Lehnt die eigene Einladung ab (Eintrag wird gelöscht). */
+    public void decline(UUID me, long id) { memberships.delete(myInvitation(me, id)); }
+
+    /** Entfernt ein Mitglied oder eine Einladung (nur Leitung). Fremde Mitgliedschaft-IDs ergeben 404. */
+    public void removeMember(UUID me, long id, long membershipId) {
+        requireOwner(active(me, id));
+        Membership m = memberships.findById(membershipId).filter(x -> id == x.teamId)
+                .orElseThrow(() -> new ApiError(404, "Mitglied nicht gefunden."));
+        if ("owner".equals(m.role)) throw new ApiError(400, OWNER_STAYS);
+        memberships.delete(m);
+    }
+
+    /** Verlässt die Gruppe; die Leitung kann das nicht. */
+    public void leave(UUID me, long id) {
+        Membership m = active(me, id);
+        if ("owner".equals(m.role)) throw new ApiError(400, OWNER_STAYS);
+        memberships.delete(m);
     }
 }

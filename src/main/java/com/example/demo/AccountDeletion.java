@@ -39,6 +39,8 @@ class AccountDeletion {
         // (Fremdschlüssel!). Danach die eigenen Mitgliedschaften in fremden Gruppen. T23 verfeinert das.
         for (Team t : teams.findByOwnerId(id)) memberships.deleteAll(memberships.findByTeamId(t.id));
         memberships.deleteAll(memberships.findByAccountId(id));
+        // Offene Einladungen an die eigene Adresse (noch ohne Account-Verknüpfung) gehen mit weg.
+        accounts.findById(id).ifPresent(a -> memberships.deleteAll(memberships.findByEmailAndStatus(a.email, "invited")));
         memberships.flush();
         teams.deleteAll(teams.findByOwnerId(id));
         teams.flush();
