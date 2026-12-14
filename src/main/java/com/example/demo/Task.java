@@ -25,6 +25,13 @@ public class Task {
     boolean done;
     String priority;
     LocalDate dueDate;
+    // Wiederholungsregel (daily|weekly|monthly|yearly), null = keine Wiederholung. Alle drei neuen Spalten sind
+    // bewusst nullable, damit ddl-auto=update sie auch bei Bestandsdaten anlegen kann.
+    String recurrence;
+    // Startdatum der Regel; von hier aus werden alle Termine berechnet (siehe Recurrence.next). Bleibt intern.
+    LocalDate recurrenceAnchor;
+    // Zeitpunkt des letzten Abschlusses einer wiederholenden Aufgabe
+    Instant lastCompletedAt;
     Instant createdAt;
     Instant updatedAt;
     // Untertasks: eigene Tabelle task_subtask, Reihenfolge bleibt über die Spalte "position" erhalten.

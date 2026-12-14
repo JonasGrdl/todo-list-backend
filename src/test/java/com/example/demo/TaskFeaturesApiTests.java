@@ -204,4 +204,149 @@ class TaskFeaturesApiTests extends ApiTestSupport {
                 .andExpect(jsonPath("$.subtasks[0].title").value("X"))
                 .andExpect(jsonPath("$.subtasks[0].done").value(false));
     }
+
+    // ---- T16: Wiederholung beim Abschliessen ----
+
+    /** Voller Body wie im Frontend; dueDate, categoryId und recurrence duerfen null sein. */
+    Map<String, Object> recurring(String name, String dueDate, String recurrence, String status,
+                                  Long categoryId, String priority, List<Map<String, Object>> subtasks) {
+        Map<String, Object> body = draft(name, categoryId, status);
+        body.put("priority", priority);
+        body.put("dueDate", dueDate);
+        body.put("recurrence", recurrence);
+        body.put("subtasks", subtasks);
+        return body;
+    }
+
+    Map<String, Object> recurring(String dueDate, String recurrence, String status) {
+        return recurring("Wiederholung", dueDate, recurrence, status, null, "mittel", List.of());
+    }
+
+    @Test void completingMonthlyTaskRollsForward() throws Exception {
+        String email = newEmail();
+        var s = signedIn(email);
+        var subs = List.<Map<String, Object>>of(Map.of("title", "a", "done", true));
+        long task = createTask(s, recurring("Miete", "2026-01-31", "monthly", "offen", null, "mittel", subs));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s,
+                recurring("Miete", "2026-01-31", "monthly", "erledigt", null, "mittel", subs)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("offen"))
+                .andExpect(jsonPath("$.dueDate").value("2026-02-28"))
+                .andExpect(jsonPath("$.lastCompletedAt").value("2026-01-31T10:00:00Z"))
+                .andExpect(jsonPath("$.subtasks[0].done").value(false));
+        at(java.time.Instant.parse("2026-02-28T10:00:00Z"));
+        // Die Session endet nach 24 h (SessionLifetime), nach dem Zeitsprung neu anmelden
+        s = loginAgain(email);
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s,
+                recurring("Miete", "2026-02-28", "monthly", "erledigt", null, "mittel", subs)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("offen"))
+                .andExpect(jsonPath("$.dueDate").value("2026-03-31"));
+    }
+
+    @Test void staleCompletionIsRejected() throws Exception {
+        var s = signedIn(newEmail());
+        long task = createTask(s, recurring("2026-01-31", "monthly", "offen"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-31", "monthly", "erledigt")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueDate").value("2026-02-28"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-31", "monthly", "erledigt")))
+                .andExpect(status().isConflict());
+        mvc.perform(call(HttpMethod.GET, "/todos/" + task, s, null))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueDate").value("2026-02-28"))
+                .andExpect(jsonPath("$.status").value("offen"));
+    }
+
+    @Test void todayUsesBerlinTime() throws Exception {
+        var s = signedIn(newEmail());
+        at(java.time.Instant.parse("2026-01-30T23:30:00Z"));
+        long task = createTask(s, recurring("2026-01-30", "daily", "offen"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-30", "daily", "erledigt")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueDate").value("2026-02-01"));
+    }
+
+    @Test void recurrenceNeedsDueDate() throws Exception {
+        var s = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, Map.of("name", "Ohne Datum", "recurrence", "weekly")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(call(HttpMethod.GET, "/todos", s, null))
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test void unknownRuleRejected() throws Exception {
+        var s = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, recurring("2026-01-31", "hourly", "offen")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(call(HttpMethod.GET, "/todos", s, null))
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test void removingRecurrenceCompletesNormally() throws Exception {
+        var s = signedIn(newEmail());
+        long task = createTask(s, recurring("2026-01-31", "monthly", "offen"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-31", null, "erledigt")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("erledigt"))
+                .andExpect(jsonPath("$.dueDate").value("2026-01-31"))
+                .andExpect(jsonPath("$.recurrence").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test void plainTaskStillCompletes() throws Exception {
+        var s = signedIn(newEmail());
+        long task = createTask(s, recurring("2026-01-31", null, "offen"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-31", null, "erledigt")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("erledigt"))
+                .andExpect(jsonPath("$.dueDate").value("2026-01-31"));
+    }
+
+    @Test void changingRecurrenceResetsAnchor() throws Exception {
+        var s = signedIn(newEmail());
+        long task = createTask(s, recurring("2026-01-31", "monthly", "offen"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-02-10", "monthly", "offen")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueDate").value("2026-02-10"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-02-10", "monthly", "erledigt")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueDate").value("2026-03-10"));
+    }
+
+    @Test void completingKeepsListAndOtherFields() throws Exception {
+        var s = signedIn(newEmail());
+        long list = createList(s, "Haushalt");
+        long task = createTask(s, recurring("Putzen", "2026-01-31", "monthly", "offen", list, "hoch", List.of()));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s,
+                recurring("Putzen", "2026-01-31", "monthly", "erledigt", list, "hoch", List.of())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("offen"))
+                .andExpect(jsonPath("$.dueDate").value("2026-02-28"))
+                .andExpect(jsonPath("$.categoryId").value(list))
+                .andExpect(jsonPath("$.priority").value("hoch"))
+                .andExpect(jsonPath("$.name").value("Putzen"));
+    }
+
+    @Test void reopeningRecurringTaskIsPlainUpdate() throws Exception {
+        var s = signedIn(newEmail());
+        long task = createTask(s, recurring("2026-01-31", "monthly", "offen"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-31", "monthly", "offen")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("offen"))
+                .andExpect(jsonPath("$.dueDate").value("2026-01-31"))
+                .andExpect(jsonPath("$.lastCompletedAt").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test void foreignTaskCompletionIs404() throws Exception {
+        var a = signedIn(newEmail());
+        var b = signedIn(newEmail());
+        long task = createTask(a, recurring("2026-01-31", "monthly", "offen"));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, b, recurring("2026-01-31", "monthly", "erledigt")))
+                .andExpect(status().isNotFound());
+        mvc.perform(call(HttpMethod.GET, "/todos/" + task, a, null))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueDate").value("2026-01-31"))
+                .andExpect(jsonPath("$.status").value("offen"))
+                .andExpect(jsonPath("$.lastCompletedAt").value(org.hamcrest.Matchers.nullValue()));
+    }
 }
