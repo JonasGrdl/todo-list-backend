@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.mock.web.MockHttpSession;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -113,5 +115,87 @@ class AccountApiTests extends ApiTestSupport {
     @Test void unknownPathsStayDenied() throws Exception {
         var session = signedIn(newEmail());
         mvc.perform(call(HttpMethod.GET, "/admin", session, null)).andExpect(status().isForbidden());
+    }
+
+    Map<String, String> deletion(String pw) {
+        return Map.of("password", pw);
+    }
+
+    @Test void deleteAccountRemovesDataAndLogsOut() throws Exception {
+        String email = newEmail();
+        var session = signedIn(email);
+        long id = createTask(session, Map.of("name", "Weg damit"));
+        mvc.perform(call(HttpMethod.DELETE, "/auth/account", session, deletion(password)))
+                .andExpect(status().isNoContent());
+        mvc.perform(call(HttpMethod.GET, "/todos", session, null)).andExpect(status().isUnauthorized());
+        assertThat(tasks.findById(id)).isEmpty();
+        assertThat(accounts.findByEmail(email)).isEmpty();
+        login(email, password).andExpect(status().isUnauthorized());
+        clearInvocations(mail);
+        mvc.perform(call(HttpMethod.POST, "/auth/register", null,
+                Map.of("email", email, "displayName", "Nutzer", "password", password)))
+                .andExpect(status().isAccepted());
+        verify(mail).send(eq(email), anyString());
+    }
+
+    @Test void deleteAccountNeedsPassword() throws Exception {
+        String email = newEmail();
+        var session = signedIn(email);
+        mvc.perform(call(HttpMethod.DELETE, "/auth/account", session, deletion("falsch falsch falsch")))
+                .andExpect(status().isBadRequest());
+        assertThat(accounts.findByEmail(email)).isPresent();
+        mvc.perform(call(HttpMethod.GET, "/todos", session, null)).andExpect(status().isOk());
+    }
+
+    @Test void deleteAccountKeepsOtherUsers() throws Exception {
+        var a = signedIn(newEmail());
+        var b = signedIn(newEmail());
+        createTask(a, Map.of("name", "von A"));
+        long bTask = createTask(b, Map.of("name", "von B"));
+        mvc.perform(call(HttpMethod.DELETE, "/auth/account", a, deletion(password)))
+                .andExpect(status().isNoContent());
+        mvc.perform(call(HttpMethod.GET, "/todos", b, null))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(bTask))
+                .andExpect(jsonPath("$[0].name").value("von B"));
+    }
+
+    @Test void deleteAccountNeedsCsrf() throws Exception {
+        String email = newEmail();
+        var session = signedIn(email);
+        mvc.perform(delete("/auth/account").session(session).contentType("application/json")
+                .content(json.writeValueAsString(deletion(password))))
+                .andExpect(status().isForbidden());
+        assertThat(accounts.findByEmail(email)).isPresent();
+    }
+
+    @Test void deleteAccountLogsOutOtherSessions() throws Exception {
+        String email = newEmail();
+        MockHttpSession first = signedIn(email);
+        MockHttpSession second = loginAgain(email);
+        mvc.perform(call(HttpMethod.GET, "/todos", second, null)).andExpect(status().isOk());
+        mvc.perform(call(HttpMethod.DELETE, "/auth/account", first, deletion(password)))
+                .andExpect(status().isNoContent());
+        mvc.perform(call(HttpMethod.GET, "/todos", second, null)).andExpect(status().isUnauthorized());
+    }
+
+    @Test void deleteAccountIsRateLimited() throws Exception {
+        String email = newEmail();
+        var session = signedIn(email);
+        for (int i = 0; i < 8; i++) {
+            mvc.perform(call(HttpMethod.DELETE, "/auth/account", session, deletion("falsch falsch falsch")))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(call(HttpMethod.DELETE, "/auth/account", session, deletion(password)))
+                .andExpect(status().isTooManyRequests());
+        assertThat(accounts.findByEmail(email)).isPresent();
+    }
+
+    @Test void deleteAccountWithoutBodyIs400() throws Exception {
+        String email = newEmail();
+        var session = signedIn(email);
+        mvc.perform(call(HttpMethod.DELETE, "/auth/account", session, null))
+                .andExpect(status().isBadRequest());
+        assertThat(accounts.findByEmail(email)).isPresent();
     }
 }

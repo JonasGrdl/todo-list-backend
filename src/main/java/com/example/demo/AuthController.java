@@ -33,6 +33,7 @@ class AuthController {
     record SessionInfo(String state, String displayName) {}
     record ProfileInfo(String email, String displayName) {}
     record PasswordChange(String currentPassword, String newPassword) {}
+    record Deletion(String password) {}
     record Csrf(String token) {}
     private final Accounts accounts;
     private final Verification verification;
@@ -40,16 +41,19 @@ class AuthController {
     private final Argon2PasswordEncoder passwords;
     private final HttpSessionSecurityContextRepository contexts;
     private final Clock clock;
+    private final AccountDeletion accountDeletion;
     private final String dummyHash;
 
     AuthController(Accounts accounts, Verification verification, Limits limits, Argon2PasswordEncoder passwords,
-                   HttpSessionSecurityContextRepository contexts, Clock clock) {
+                   HttpSessionSecurityContextRepository contexts, Clock clock,
+                   AccountDeletion accountDeletion) {
         this.accounts = accounts;
         this.verification = verification;
         this.limits = limits;
         this.passwords = passwords;
         this.contexts = contexts;
         this.clock = clock;
+        this.accountDeletion = accountDeletion;
         this.dummyHash = passwords.encode(UUID.randomUUID().toString());
     }
     private static String normalize(String email) {
@@ -101,6 +105,25 @@ class AuthController {
         a.credentialsVersion = (a.credentialsVersion == null ? 0L : a.credentialsVersion) + 1;
         req.changeSessionId();
         req.getSession().setAttribute(CredentialsVersionFilter.ATTRIBUTE, a.credentialsVersion);
+    }
+
+    /**
+     * Löscht den eigenen Account mit allen Daten. Das Rate-Limit greift vor der Passwortprüfung
+     * (kein Erraten durch Probieren). Reihenfolge: erst in der Datenbank löschen, dann die Session
+     * beenden; bei einem Datenbankfehler bleibt die Session so erhalten. Andere Sessions des
+     * Accounts fängt der CredentialsVersionFilter ab (Account existiert nicht mehr -> 401).
+     */
+    @DeleteMapping("/account") @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteAccount(@RequestBody Deletion input, Authentication auth, HttpServletRequest req) {
+        UUID id = (UUID) auth.getPrincipal();
+        limits.check("delete:" + id, 8, 600);
+        Account a = accounts.findById(id).orElseThrow();
+        if (!length(input.password(), 15, 128) || !passwords.matches(input.password(), a.passwordHash))
+            throw new ApiError(400, "Das Passwort ist falsch.");
+        accountDeletion.delete(id);
+        var session = req.getSession(false);
+        if (session != null) session.invalidate();
+        SecurityContextHolder.clearContext();
     }
 
     @GetMapping("/csrf") Csrf csrf(CsrfToken token) { return new Csrf(token.getToken()); }
