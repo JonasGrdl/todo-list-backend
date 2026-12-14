@@ -16,8 +16,13 @@ class AccountDeletion {
     private final Confirmations confirmations;
     private final TaskRepository tasks;
     private final Categories categories;
+    private final Teams teams;
+    private final Memberships memberships;
 
-    AccountDeletion(Accounts accounts, Confirmations confirmations, TaskRepository tasks, Categories categories) {
+    AccountDeletion(Accounts accounts, Confirmations confirmations, TaskRepository tasks, Categories categories,
+                    Teams teams, Memberships memberships) {
+        this.teams = teams;
+        this.memberships = memberships;
         this.accounts = accounts;
         this.confirmations = confirmations;
         this.tasks = tasks;
@@ -30,6 +35,13 @@ class AccountDeletion {
         // Entity-Löschung statt JPQL-Bulk-Delete: so werden später auch abhängige Tabellen
         // (z. B. Untertasks als ElementCollection) automatisch mitgelöscht.
         tasks.deleteAll(tasks.findByOwner_Id(id));
+        // Gruppen: erst alle Mitgliedschaften der geleiteten Gruppen, dann die Gruppen selbst
+        // (Fremdschlüssel!). Danach die eigenen Mitgliedschaften in fremden Gruppen. T23 verfeinert das.
+        for (Team t : teams.findByOwnerId(id)) memberships.deleteAll(memberships.findByTeamId(t.id));
+        memberships.deleteAll(memberships.findByAccountId(id));
+        memberships.flush();
+        teams.deleteAll(teams.findByOwnerId(id));
+        teams.flush();
         // Listen gehören dem Account ebenfalls und müssen vor ihm weg.
         categories.deleteAll(categories.findByOwner_IdOrderByNameAsc(id));
         // Bestätigungstokens hängen per Fremdschlüssel am Account und müssen vor ihm weg.
