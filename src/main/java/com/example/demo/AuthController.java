@@ -33,6 +33,8 @@ class AuthController {
     record SessionInfo(String state, String displayName) {}
     record ProfileInfo(String email, String displayName) {}
     record PasswordChange(String currentPassword, String newPassword) {}
+    // @NotNull: ein fehlender Wert ergibt 400 statt stillschweigend "aus".
+    record Settings(@NotNull Boolean notificationsEnabled) {}
     record Deletion(String password) {}
     record Csrf(String token) {}
     private final Accounts accounts;
@@ -77,6 +79,22 @@ class AuthController {
         Account a = accounts.lock((UUID) auth.getPrincipal()).orElseThrow();
         a.displayName = displayName(input.displayName());
         return new SessionInfo("authenticated", a.displayName);
+    }
+
+    /** Liefert die Einstellungen des Accounts; null in der Datenbank zählt als "aus". */
+    @GetMapping("/settings")
+    Settings settings(Authentication auth) {
+        Account a = accounts.findById((UUID) auth.getPrincipal()).orElseThrow();
+        return new Settings(Boolean.TRUE.equals(a.notificationsEnabled));
+    }
+
+    /** Speichert die Einstellungen; Account wird wie bei /profile gesperrt, damit parallele Änderungen sauber nacheinander laufen. */
+    @PutMapping("/settings")
+    @org.springframework.transaction.annotation.Transactional
+    Settings saveSettings(@Valid @RequestBody Settings input, Authentication auth) {
+        Account a = accounts.lock((UUID) auth.getPrincipal()).orElseThrow();
+        a.notificationsEnabled = input.notificationsEnabled();
+        return new Settings(a.notificationsEnabled);
     }
 
     @GetMapping("/profile")

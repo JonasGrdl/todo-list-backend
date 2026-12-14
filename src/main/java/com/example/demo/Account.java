@@ -21,4 +21,6 @@ class Account {
     int attempts;
     /** Zähler für Passwortwechsel; bewusst nullable (null = 0), weil die Spalte in bestehenden Datenbanken neu entsteht (ddl-auto=update). */
     Long credentialsVersion;
+    /** Erinnerungen an fällige Aufgaben; bewusst nullable (null = aus), weil die Spalte in bestehenden Datenbanken neu entsteht (ddl-auto=update). */
+    Boolean notificationsEnabled;
 }

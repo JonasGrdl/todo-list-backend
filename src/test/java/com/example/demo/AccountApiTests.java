@@ -198,4 +198,53 @@ class AccountApiTests extends ApiTestSupport {
                 .andExpect(status().isBadRequest());
         assertThat(accounts.findByEmail(email)).isPresent();
     }
+
+    // T26: Einstellung Benachrichtigungen
+
+    Map<String, Object> settings(boolean on) {
+        return Map.of("notificationsEnabled", on);
+    }
+
+    @Test void settingsDefaultOff() throws Exception {
+        var session = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.GET, "/auth/settings", session, null))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notificationsEnabled").value(false));
+    }
+
+    @Test void settingsCanBeSaved() throws Exception {
+        var session = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.PUT, "/auth/settings", session, settings(true)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notificationsEnabled").value(true));
+        mvc.perform(call(HttpMethod.GET, "/auth/settings", session, null))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notificationsEnabled").value(true));
+    }
+
+    @Test void settingsNeedValue() throws Exception {
+        var session = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.PUT, "/auth/settings", session, Map.of()))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test void settingsRequireLogin() throws Exception {
+        mvc.perform(call(HttpMethod.GET, "/auth/settings", null, null)).andExpect(status().isUnauthorized());
+    }
+
+    @Test void settingsNeedCsrf() throws Exception {
+        var session = signedIn(newEmail());
+        mvc.perform(put("/auth/settings").session(session).contentType("application/json")
+                .content(json.writeValueAsString(settings(true))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test void settingsArePerAccount() throws Exception {
+        var a = signedIn(newEmail());
+        var b = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.PUT, "/auth/settings", a, settings(true))).andExpect(status().isOk());
+        mvc.perform(call(HttpMethod.GET, "/auth/settings", b, null))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notificationsEnabled").value(false));
+    }
 }
