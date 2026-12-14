@@ -188,10 +188,10 @@ class TaskFeaturesApiTests extends ApiTestSupport {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(3));
         for (var task : read(result)) {
-            String n = task.get("name").asText().substring("Aufgabe ".length());
+            String n = task.get("name").asString().substring("Aufgabe ".length());
             org.junit.jupiter.api.Assertions.assertEquals(2, task.get("subtasks").size());
-            org.junit.jupiter.api.Assertions.assertEquals("A" + n, task.get("subtasks").get(0).get("title").asText());
-            org.junit.jupiter.api.Assertions.assertEquals("B" + n, task.get("subtasks").get(1).get("title").asText());
+            org.junit.jupiter.api.Assertions.assertEquals("A" + n, task.get("subtasks").get(0).get("title").asString());
+            org.junit.jupiter.api.Assertions.assertEquals("B" + n, task.get("subtasks").get(1).get("title").asString());
             org.junit.jupiter.api.Assertions.assertTrue(task.get("subtasks").get(1).get("done").asBoolean());
         }
     }
@@ -348,5 +348,101 @@ class TaskFeaturesApiTests extends ApiTestSupport {
                 .andExpect(jsonPath("$.dueDate").value("2026-01-31"))
                 .andExpect(jsonPath("$.status").value("offen"))
                 .andExpect(jsonPath("$.lastCompletedAt").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    // ---- T18: Standortfelder ----
+
+    Map<String, Object> located(String status, String location, Object lat, Object lon) {
+        Map<String, Object> body = draft("Ort", null, status);
+        body.put("location", location);
+        body.put("latitude", lat);
+        body.put("longitude", lon);
+        return body;
+    }
+
+    @Test void storesLocationAndCoordinates() throws Exception {
+        var s = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", " Bibliothek ", 52.52, 13.405)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.location").value("Bibliothek"))
+                .andExpect(jsonPath("$.latitude").value(52.52))
+                .andExpect(jsonPath("$.longitude").value(13.405));
+    }
+
+    @Test void blankLocationBecomesNull() throws Exception {
+        var s = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", "   ", null, null)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.location").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test void coordinatesOnlyTogether() throws Exception {
+        var s = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", null, 52.52, null)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", null, null, 13.405)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test void coordinatesInRange() throws Exception {
+        var s = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", null, 91, 13.405)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", null, 52.52, -181)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test void locationMaxLength() throws Exception {
+        var s = signedIn(newEmail());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", "a".repeat(201), null, null)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", "a".repeat(200), null, null)))
+                .andExpect(status().isCreated());
+    }
+
+    /**
+     * Jackson akzeptiert NaN/Infinity nicht als JSON-Zahl (Parser-400). Als String koennte
+     * "NaN" bzw. "Infinity" zu Double gekoerct werden; in jedem Fall muss die API 400 liefern
+     * und darf nichts speichern.
+     */
+    @Test void nonFiniteCoordinatesRejected() throws Exception {
+        var s = signedIn(newEmail());
+        for (String raw : List.of("NaN", "Infinity", "-Infinity")) {
+            mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", null, raw, 13.405)))
+                    .andExpect(status().isBadRequest());
+            mvc.perform(call(HttpMethod.POST, "/todos", s, located("offen", null, 52.52, raw)))
+                    .andExpect(status().isBadRequest());
+        }
+        // rohe JSON-Literale ohne Anfuehrungszeichen: Parser lehnt sie ab
+        mvc.perform(call(HttpMethod.POST, "/todos", s, null)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"x\",\"description\":\"\",\"priority\":\"mittel\",\"status\":\"offen\","
+                        + "\"latitude\":NaN,\"longitude\":13.4}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(call(HttpMethod.GET, "/todos", s, null))
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test void updateWithoutLocationClearsIt() throws Exception {
+        var s = signedIn(newEmail());
+        long task = createTask(s, located("offen", "Mensa", 52.52, 13.405));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, draft("Ort", null, "offen")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.location").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.latitude").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.longitude").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test void locationSurvivesCompletion() throws Exception {
+        var s = signedIn(newEmail());
+        long task = createTask(s, located("offen", "Mensa", 52.52, 13.405));
+        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, located("erledigt", "Mensa", 52.52, 13.405)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("erledigt"))
+                .andExpect(jsonPath("$.location").value("Mensa"))
+                .andExpect(jsonPath("$.latitude").value(52.52))
+                .andExpect(jsonPath("$.longitude").value(13.405));
+        mvc.perform(call(HttpMethod.GET, "/todos/" + task, s, null))
+                .andExpect(jsonPath("$.location").value("Mensa"));
     }
 }

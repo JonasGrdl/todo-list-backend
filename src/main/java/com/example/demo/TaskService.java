@@ -14,17 +14,23 @@ class TaskService {
                  @Pattern(regexp="niedrig|mittel|hoch") String priority,
                  @Pattern(regexp="offen|erledigt") String status, LocalDate dueDate, Boolean done, Long categoryId,
                  @Pattern(regexp="daily|weekly|monthly|yearly") String recurrence,
-                 @Valid @Size(max=50) List<SubtaskDraft> subtasks) {}
+                 @Valid @Size(max=50) List<SubtaskDraft> subtasks,
+                 // Ort als Freitext, höchstens 200 Zeichen. Koordinaten: Breite -90..90, Länge -180..180 Grad.
+                 @Size(max=200) String location,
+                 @DecimalMin("-90") @DecimalMax("90") Double latitude,
+                 @DecimalMin("-180") @DecimalMax("180") Double longitude) {}
     /** Eingabe eines Untertasks; Titel nicht leer und höchstens 120 Zeichen; done fehlt = false (Boolean, da fehlende Primitive in Records null ergeben). */
     record SubtaskDraft(@NotBlank @Size(max=120) String title, Boolean done) {}
     record SubtaskView(String title, boolean done) {}
     record View(long id, String name, String description, String priority, String status, boolean done,
                 LocalDate dueDate, Instant createdAt, Instant updatedAt, Long categoryId,
-                String recurrence, Instant lastCompletedAt, List<SubtaskView> subtasks) {
+                String recurrence, Instant lastCompletedAt, List<SubtaskView> subtasks,
+                String location, Double latitude, Double longitude) {
         View(Task t) {
             this(t.id, t.name, t.description, t.priority, t.done ? "erledigt" : "offen", t.done,
                     t.dueDate, t.createdAt, t.updatedAt, t.categoryId, t.recurrence, t.lastCompletedAt,
-                    t.subtasks.stream().map(s -> new SubtaskView(s.title, s.done)).toList());
+                    t.subtasks.stream().map(s -> new SubtaskView(s.title, s.done)).toList(),
+                    t.location, t.latitude, t.longitude);
         }
     }
     /** Zeitzone für "heute": Termine sind Kalendertage in Deutschland, nicht in UTC. */
@@ -84,6 +90,21 @@ class TaskService {
         t.priority = d.priority() == null ? "mittel" : d.priority();
         t.done = wantsDone;
         t.dueDate = d.dueDate();
+        // Standort: Leerzeichen am Rand weg. Leer oder nur Leerzeichen heißt "kein Ort" (null).
+        // Die Länge von höchstens 200 Zeichen prüft schon @Size am Draft.
+        t.location = d.location() == null || d.location().isBlank() ? null : d.location().strip();
+        // Koordinaten nur paarweise: entweder beide Werte oder keiner.
+        if ((d.latitude() == null) != (d.longitude() == null)) {
+            throw new ApiError(400, "Bitte gib Breiten- und Längengrad gemeinsam an.");
+        }
+        // NaN und Unendlich sind keine Koordinaten. Die Bereichsprüfung am Draft lässt sie je nach
+        // Eingabe durch, deshalb hier ausdrücklich ablehnen.
+        if ((d.latitude() != null && !Double.isFinite(d.latitude()))
+                || (d.longitude() != null && !Double.isFinite(d.longitude()))) {
+            throw new ApiError(400, "Ungültige Koordinaten.");
+        }
+        t.latitude = d.latitude();
+        t.longitude = d.longitude();
         // Regel 2: Anker neu setzen bei Neuanlage, Regeländerung oder manueller Terminänderung; ohne Regel kein Anker.
         // Defensiv: fehlt der Anker trotz Regel, gilt das gespeicherte Datum.
         t.recurrence = d.recurrence();

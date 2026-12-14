@@ -32,6 +32,14 @@ public class Task {
     LocalDate recurrenceAnchor;
     // Zeitpunkt des letzten Abschlusses einer wiederholenden Aufgabe
     Instant lastCompletedAt;
+    // Optionaler Ort als Freitext (höchstens 200 Zeichen). Null = kein Ort. Nullable, damit ddl-auto=update
+    // die Spalte auch bei Bestandsdaten anlegen kann.
+    @Column(length = 200)
+    String location;
+    // Optionale Koordinaten in Grad (Breite, Länge). Wrapper-Typen (Double statt double), damit "keine
+    // Koordinate" als null gespeichert werden kann. Es gilt immer: beide gesetzt oder beide null.
+    Double latitude;
+    Double longitude;
     Instant createdAt;
     Instant updatedAt;
     // Untertasks: eigene Tabelle task_subtask, Reihenfolge bleibt über die Spalte "position" erhalten.
