@@ -24,7 +24,7 @@ class SecurityConfig {
     @Bean HttpSessionSecurityContextRepository contexts() { return new HttpSessionSecurityContextRepository(); }
 
     @Bean SecurityFilterChain security(HttpSecurity http, Clock clock, HttpSessionSecurityContextRepository contexts,
-                                       @Value("${app.frontend}") String frontend, Environment env) throws Exception {
+                                       Accounts accounts, @Value("${app.frontend}") String frontend, Environment env) throws Exception {
         URI origin = URI.create(frontend);
         boolean localHttp = env.acceptsProfiles(Profiles.of("dev")) && "http".equals(origin.getScheme());
         if ((!localHttp && !"https".equals(origin.getScheme())) || origin.getHost() == null
@@ -43,9 +43,16 @@ class SecurityConfig {
                 .securityContext(c -> c.securityContextRepository(contexts))
                 .requestCache(c -> c.disable())
                 .addFilterBefore(new SessionLifetime(clock), SecurityContextHolderFilter.class)
-                .authorizeHttpRequests(c -> c.requestMatchers("/auth/profile").hasRole("VERIFIED")
+                // Der Versions-Filter braucht den bereits geladenen SecurityContext, läuft also direkt danach.
+                .addFilterAfter(new CredentialsVersionFilter(accounts), SecurityContextHolderFilter.class)
+                // Reihenfolge ist wichtig: die erste passende Regel gilt. Geschützte /auth-Pfade stehen
+                // vor dem allgemeinen /auth/** (permitAll); alles Unbekannte fällt auf denyAll.
+                .authorizeHttpRequests(c -> c
+                        .requestMatchers("/auth/profile", "/auth/password", "/auth/account", "/auth/settings").hasRole("VERIFIED")
                         .requestMatchers("/auth/**").permitAll()
-                        .requestMatchers("/todos", "/todos/**").hasRole("VERIFIED").anyRequest().denyAll())
+                        .requestMatchers("/todos", "/todos/**", "/categories", "/categories/**",
+                                "/teams", "/teams/**").hasRole("VERIFIED")
+                        .anyRequest().denyAll())
                 .exceptionHandling(c -> c.authenticationEntryPoint((req, res, ex) -> res.setStatus(401)))
                 .logout(c -> c.logoutUrl("/auth/logout").invalidateHttpSession(true)
                         .deleteCookies("JSESSIONID").logoutSuccessHandler((req, res, auth) -> res.setStatus(204)))

@@ -19,4 +19,6 @@ class Account {
     Instant lastAttempt;
     Instant windowStart;
     int attempts;
+    /** Zähler für Passwortwechsel; bewusst nullable (null = 0), weil die Spalte in bestehenden Datenbanken neu entsteht (ddl-auto=update). */
+    Long credentialsVersion;
 }

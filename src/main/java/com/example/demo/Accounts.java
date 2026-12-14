@@ -8,6 +8,10 @@ import jakarta.persistence.LockModeType;
 interface Accounts extends JpaRepository<Account, UUID> {
     Optional<Account> findByEmail(String email);
 
+    /** Schlanke Abfrage nur der Version (null wird zu 0); leer, wenn der Account nicht mehr existiert. */
+    @Query("select coalesce(a.credentialsVersion, 0L) from Account a where a.id = :id")
+    Optional<Long> credentialsVersion(@Param("id") UUID id);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from Account a where a.id = :id")
     Optional<Account> lock(@Param("id") UUID id);

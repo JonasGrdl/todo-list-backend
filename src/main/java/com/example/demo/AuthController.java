@@ -31,6 +31,8 @@ class AuthController {
     }
     record Proof(@NotNull @Pattern(regexp="[A-Za-z0-9_-]{43}") String token) {}
     record SessionInfo(String state, String displayName) {}
+    record ProfileInfo(String email, String displayName) {}
+    record PasswordChange(String currentPassword, String newPassword) {}
     record Csrf(String token) {}
     private final Accounts accounts;
     private final Verification verification;
@@ -71,6 +73,34 @@ class AuthController {
         Account a = accounts.lock((UUID) auth.getPrincipal()).orElseThrow();
         a.displayName = displayName(input.displayName());
         return new SessionInfo("authenticated", a.displayName);
+    }
+
+    @GetMapping("/profile")
+    ProfileInfo profileInfo(Authentication auth) {
+        Account a = accounts.findById((UUID) auth.getPrincipal()).orElseThrow();
+        return new ProfileInfo(a.email, a.displayName);
+    }
+
+    /**
+     * Ändert das Passwort. Das Rate-Limit greift vor der Prüfung, damit das aktuelle Passwort nicht
+     * durch Probieren erraten werden kann. Nach Erfolg wird die Version erhöht (alle anderen Sessions
+     * werden vom CredentialsVersionFilter abgemeldet); die eigene Session bekommt eine neue ID
+     * (Schutz vor Session Fixation) und die neue Version.
+     */
+    @PutMapping("/password") @ResponseStatus(HttpStatus.NO_CONTENT)
+    @org.springframework.transaction.annotation.Transactional
+    void password(@RequestBody PasswordChange input, Authentication auth, HttpServletRequest req) {
+        UUID id = (UUID) auth.getPrincipal();
+        limits.check("password:" + id, 8, 600);
+        Account a = accounts.lock(id).orElseThrow();
+        if (!length(input.currentPassword(), 15, 128) || !passwords.matches(input.currentPassword(), a.passwordHash))
+            throw new ApiError(400, "Das aktuelle Passwort ist falsch.");
+        if (!length(input.newPassword(), 15, 128))
+            throw new ApiError(400, "Das Passwort muss 15–128 Zeichen lang sein.");
+        a.passwordHash = passwords.encode(input.newPassword());
+        a.credentialsVersion = (a.credentialsVersion == null ? 0L : a.credentialsVersion) + 1;
+        req.changeSessionId();
+        req.getSession().setAttribute(CredentialsVersionFilter.ATTRIBUTE, a.credentialsVersion);
     }
 
     @GetMapping("/csrf") Csrf csrf(CsrfToken token) { return new Csrf(token.getToken()); }
@@ -129,6 +159,7 @@ class AuthController {
         Instant now = clock.instant();
         session.setAttribute("loginAt", now);
         session.setAttribute("activeAt", now);
+        session.setAttribute(CredentialsVersionFilter.ATTRIBUTE, a.credentialsVersion == null ? 0L : a.credentialsVersion);
         var context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(a.id, null,
                 List.of(new SimpleGrantedAuthority("ROLE_VERIFIED"))));
