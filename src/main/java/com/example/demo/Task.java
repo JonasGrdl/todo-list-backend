@@ -2,6 +2,8 @@ package com.example.demo;
 
 import jakarta.persistence.*;
 import java.time.*;
+import java.util.*;
+import org.hibernate.annotations.BatchSize;
 
 @Entity
 public class Task {
@@ -25,4 +27,12 @@ public class Task {
     LocalDate dueDate;
     Instant createdAt;
     Instant updatedAt;
+    // Untertasks: eigene Tabelle task_subtask, Reihenfolge bleibt über die Spalte "position" erhalten.
+    // BatchSize: beim Laden mehrerer Aufgaben werden die Untertasks gebündelt (je 50 Aufgaben eine Abfrage)
+    // statt pro Aufgabe einzeln (N+1-Problem).
+    @ElementCollection
+    @CollectionTable(name = "task_subtask", joinColumns = @JoinColumn(name = "task_id"))
+    @OrderColumn(name = "position")
+    @BatchSize(size = 50)
+    List<Subtask> subtasks = new ArrayList<>();
 }

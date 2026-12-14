@@ -4,6 +4,7 @@ import java.time.*;
 import java.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 
 @Service
@@ -11,12 +12,18 @@ import jakarta.validation.constraints.*;
 class TaskService {
     record Draft(@NotBlank @Size(max=120) String name, @Size(max=2000) String description,
                  @Pattern(regexp="niedrig|mittel|hoch") String priority,
-                 @Pattern(regexp="offen|erledigt") String status, LocalDate dueDate, Boolean done, Long categoryId) {}
+                 @Pattern(regexp="offen|erledigt") String status, LocalDate dueDate, Boolean done, Long categoryId,
+                 @Valid @Size(max=50) List<SubtaskDraft> subtasks) {}
+    /** Eingabe eines Untertasks; Titel nicht leer und höchstens 120 Zeichen; done fehlt = false (Boolean, da fehlende Primitive in Records null ergeben). */
+    record SubtaskDraft(@NotBlank @Size(max=120) String title, Boolean done) {}
+    record SubtaskView(String title, boolean done) {}
     record View(long id, String name, String description, String priority, String status, boolean done,
-                LocalDate dueDate, Instant createdAt, Instant updatedAt, Long categoryId) {
+                LocalDate dueDate, Instant createdAt, Instant updatedAt, Long categoryId,
+                List<SubtaskView> subtasks) {
         View(Task t) {
             this(t.id, t.name, t.description, t.priority, t.done ? "erledigt" : "offen", t.done,
-                    t.dueDate, t.createdAt, t.updatedAt, t.categoryId);
+                    t.dueDate, t.createdAt, t.updatedAt, t.categoryId,
+                    t.subtasks.stream().map(s -> new SubtaskView(s.title, s.done)).toList());
         }
     }
     private final TaskRepository tasks;
@@ -56,6 +63,18 @@ class TaskService {
                     .orElseThrow(() -> new ApiError(400, "Liste nicht gefunden."));
             t.categoryId = d.categoryId();
         }
+        // Untertasks vollständig ersetzen. Die vorhandene Collection wird geleert und neu befüllt (nicht neu
+        // zugewiesen), sonst würde Hibernate bei verwalteten Entities Probleme mit der ersetzten Collection melden.
+        // null = keine Untertasks. Titel werden getrimmt; danach leer oder zu lang -> 400.
+        t.subtasks.clear();
+        if (d.subtasks() != null) {
+            for (SubtaskDraft sd : d.subtasks()) {
+                String title = sd.title() == null ? "" : sd.title().strip();
+                if (title.isEmpty() || title.length() > 120) throw new ApiError(400, "Ungültiger Untertask.");
+                t.subtasks.add(new Subtask(title, Boolean.TRUE.equals(sd.done())));
+            }
+        }
+        // View innerhalb der Transaktion bauen (open-in-view=false): die Untertasks sind LAZY.
         return new View(tasks.save(t));
     }
     public void delete(UUID owner, long id) { tasks.delete(owned(owner, id)); }
