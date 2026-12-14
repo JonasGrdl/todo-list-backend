@@ -30,8 +30,10 @@ class CategoryService {
     private final Categories categories;
     private final Accounts accounts;
     private final Clock clock;
+    private final TaskRepository tasks;
 
-    CategoryService(Categories categories, Accounts accounts, Clock clock) {
+    CategoryService(Categories categories, Accounts accounts, Clock clock, TaskRepository tasks) {
+        this.tasks = tasks;
         this.categories = categories;
         this.accounts = accounts;
         this.clock = clock;
@@ -74,8 +76,11 @@ class CategoryService {
         return new View(c);
     }
 
-    /** Löscht eine eigene Liste. Fremde oder unbekannte ID -> 404. */
+    /** Löscht eine eigene Liste (ihre Aufgaben bleiben, ohne Liste). Fremde oder unbekannte ID -> 404. */
     public void delete(UUID owner, long id) {
-        categories.delete(owned(owner, id));
+        Category c = owned(owner, id);
+        // Aufgaben der Liste werden nicht gelöscht, sondern verlieren nur die Zuordnung.
+        tasks.clearCategory(id);
+        categories.delete(c);
     }
 }

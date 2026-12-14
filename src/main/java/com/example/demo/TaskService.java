@@ -11,18 +11,20 @@ import jakarta.validation.constraints.*;
 class TaskService {
     record Draft(@NotBlank @Size(max=120) String name, @Size(max=2000) String description,
                  @Pattern(regexp="niedrig|mittel|hoch") String priority,
-                 @Pattern(regexp="offen|erledigt") String status, LocalDate dueDate, Boolean done) {}
+                 @Pattern(regexp="offen|erledigt") String status, LocalDate dueDate, Boolean done, Long categoryId) {}
     record View(long id, String name, String description, String priority, String status, boolean done,
-                LocalDate dueDate, Instant createdAt, Instant updatedAt) {
+                LocalDate dueDate, Instant createdAt, Instant updatedAt, Long categoryId) {
         View(Task t) {
             this(t.id, t.name, t.description, t.priority, t.done ? "erledigt" : "offen", t.done,
-                    t.dueDate, t.createdAt, t.updatedAt);
+                    t.dueDate, t.createdAt, t.updatedAt, t.categoryId);
         }
     }
     private final TaskRepository tasks;
     private final Accounts accounts;
+    private final Categories categories;
     private final Clock clock;
-    TaskService(TaskRepository tasks, Accounts accounts, Clock clock) {
+    TaskService(TaskRepository tasks, Accounts accounts, Categories categories, Clock clock) {
+        this.categories = categories;
         this.tasks = tasks;
         this.accounts = accounts;
         this.clock = clock;
@@ -44,6 +46,16 @@ class TaskService {
         t.priority = d.priority() == null ? "mittel" : d.priority();
         t.done = d.status() == null ? Boolean.TRUE.equals(d.done()) : "erledigt".equals(d.status());
         t.dueDate = d.dueDate();
+        // Liste zuordnen: null = keine Liste (volle Ersetzung). Sonst nur eigene Listen; fremde oder
+        // unbekannte ID -> 400, damit man fremde IDs nicht erraten kann. Beziehung und Spiegelfeld gemeinsam setzen.
+        if (d.categoryId() == null) {
+            t.category = null;
+            t.categoryId = null;
+        } else {
+            t.category = categories.findByIdAndOwner_Id(d.categoryId(), owner)
+                    .orElseThrow(() -> new ApiError(400, "Liste nicht gefunden."));
+            t.categoryId = d.categoryId();
+        }
         return new View(tasks.save(t));
     }
     public void delete(UUID owner, long id) { tasks.delete(owned(owner, id)); }
