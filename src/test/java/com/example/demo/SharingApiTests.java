@@ -228,4 +228,67 @@ class SharingApiTests extends ApiTestSupport {
                 .andExpect(jsonPath("$.teamId").value(nullValue()));
         assertThat(find(b, task)).isNull();
     }
+
+    // T23: Account-Loeschung raeumt Gruppen auf
+
+    void deleteAccount(MockHttpSession s) throws Exception {
+        mvc.perform(call(HttpMethod.DELETE, "/auth/account", s, Map.of("password", password)))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test void deletingOwnerDissolvesTeamButKeepsMemberTasks() throws Exception {
+        var a = signedIn(newEmail());
+        String bMail = newEmail();
+        var b = signedIn(bMail);
+        long team = team(a, b, bMail);
+        long fromB = shared(b, team);
+        deleteAccount(a);
+        JsonNode forB = find(b, fromB);
+        assertThat(forB).isNotNull();
+        assertThat(forB.get("teamId").isNull()).isTrue();
+        mvc.perform(call(HttpMethod.GET, "/teams", b, null)).andExpect(status().isOk())
+                .andExpect(content().json("[]"));
+    }
+
+    @Test void deletingMemberRemovesMembership() throws Exception {
+        var a = signedIn(newEmail());
+        String bMail = newEmail();
+        var b = signedIn(bMail);
+        long team = team(a, b, bMail);
+        long fromA = shared(a, team);
+        deleteAccount(b);
+        JsonNode teams = read(mvc.perform(call(HttpMethod.GET, "/teams", a, null)).andExpect(status().isOk()));
+        assertThat(teams.size()).isEqualTo(1);
+        for (JsonNode m : teams.get(0).get("members")) {
+            assertThat(m.get("email").asString()).isNotEqualTo(bMail);
+        }
+        JsonNode task = find(a, fromA);
+        assertThat(task).isNotNull();
+        assertThat(task.get("teamId").asLong()).isEqualTo(team);
+    }
+
+    @Test void deletingInviteeRemovesInvitation() throws Exception {
+        var a = signedIn(newEmail());
+        String bMail = newEmail();
+        var b = signedIn(bMail);
+        long team = read(mvc.perform(call(HttpMethod.POST, "/teams", a, Map.of("name", "Familie")))
+                .andExpect(status().isCreated())).get("id").asLong();
+        mvc.perform(call(HttpMethod.POST, "/teams/" + team + "/invitations", a, Map.of("email", bMail)))
+                .andExpect(status().isCreated());
+        deleteAccount(b);
+        var newB = signedIn(bMail);
+        mvc.perform(call(HttpMethod.GET, "/teams/invitations", newB, null)).andExpect(status().isOk())
+                .andExpect(content().json("[]"));
+    }
+
+    @Test void deletingOwnerKeepsOwnSharedTasksGone() throws Exception {
+        var a = signedIn(newEmail());
+        String bMail = newEmail();
+        var b = signedIn(bMail);
+        long team = team(a, b, bMail);
+        long fromA = shared(a, team);
+        deleteAccount(a);
+        assertThat(find(b, fromA)).isNull();
+        assertThat(tasks.findById(fromA)).isEmpty();
+    }
 }

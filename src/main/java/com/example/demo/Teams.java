@@ -17,6 +17,10 @@ interface Teams extends JpaRepository<Team, Long> {
 
     // Alle Gruppen, die jemand leitet (für die Account-Löschung).
     List<Team> findByOwnerId(UUID owner);
+
+    // Nur die IDs der geleiteten Gruppen: kein Entity, also nie ein LAZY-Proxy mit leeren Feldern.
+    @Query("select t.id from Team t where t.ownerId = :owner")
+    List<Long> idsByOwner(@Param("owner") UUID owner);
 }
 
 /** Datenbankzugriff für Mitgliedschaften und Einladungen. */
