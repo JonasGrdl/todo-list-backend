@@ -12,11 +12,15 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * Meldet Sessions ab, deren Passwort-Version veraltet ist (Entscheidung 11).
  * Beim Login speichert die Session die Version des Accounts; beim Passwortwechsel wird die
  * Version im Account erhöht. Weicht die Session-Version ab (oder fehlt sie), ist die Session
- * ungültig: sie wird beendet und die Anfrage bekommt 401.
+ * ungültig: sie wird beendet und der SecurityContext geleert. Geschützte Pfade antworten danach
+ * über den AuthenticationEntryPoint (SecurityConfig) mit 401 und Meldung, öffentliche Pfade laufen anonym weiter.
  * Sessions aus der Zeit vor diesem Feature haben kein Attribut und werden dadurch einmalig abgemeldet.
  */
 class CredentialsVersionFilter extends OncePerRequestFilter {
     static final String ATTRIBUTE = "credentials-version";
+    /** Request-Attribut: die Session dieser Anfrage wurde wegen veralteter Version beendet. */
+    static final String EXPIRED_ATTRIBUTE = "credentials-version-expired";
+    static final String EXPIRED_MESSAGE = "{\"message\":\"Die Sitzung ist abgelaufen.\"}";
     private final Accounts accounts;
 
     CredentialsVersionFilter(Accounts accounts) { this.accounts = accounts; }
@@ -32,25 +36,12 @@ class CredentialsVersionFilter extends OncePerRequestFilter {
             if (current == null || !current.equals(session.getAttribute(ATTRIBUTE))) {
                 session.invalidate();
                 SecurityContextHolder.clearContext();
-                // Öffentliche /auth-Pfade (Login, Session-Status, CSRF, Logout ...) arbeiten danach
-                // als anonym weiter, damit ein Nutzer mit veraltetem Cookie sich neu anmelden kann.
-                if (isPublicAuthPath(request)) {
-                    chain.doFilter(request, response);
-                    return;
-                }
-                response.setStatus(401);
-                response.setContentType("application/json;charset=UTF-8");
-                response.getWriter().write("{\"message\":\"Die Sitzung ist abgelaufen.\"}");
-                return;
+                // Keine eigene Pfadliste hier: Der Filter markiert nur die Anfrage. Verlangt SecurityConfig
+                // für den Pfad eine Anmeldung, antwortet der AuthenticationEntryPoint mit 401 und der
+                // Meldung unten; öffentliche Pfade (Login, Session-Status ...) laufen anonym weiter.
+                request.setAttribute(EXPIRED_ATTRIBUTE, Boolean.TRUE);
             }
         }
         chain.doFilter(request, response);
-    }
-
-    private static boolean isPublicAuthPath(HttpServletRequest request) {
-        String path = request.getRequestURI().substring(request.getContextPath().length());
-        if (!path.startsWith("/auth/")) return false;
-        return !(path.equals("/auth/profile") || path.equals("/auth/password")
-                || path.equals("/auth/account") || path.equals("/auth/settings"));
     }
 }

@@ -77,6 +77,26 @@ class AccountApiTests extends ApiTestSupport {
         login(email, newPassword).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("authenticated"));
     }
 
+    @Test void protectedAuthPathsAfterPasswordChangeGive401Json() throws Exception {
+        String email = newEmail();
+        MockHttpSession first = signedIn(email);
+        // Pro Pfad eine eigene Session: der Filter beendet die veraltete Session bei der ersten Anfrage,
+        // spaetere Anfragen mit demselben Cookie sind anonym (401 ohne Body).
+        Map<String, MockHttpSession> stale = new LinkedHashMap<>();
+        for (String path : List.of("/auth/profile", "/auth/settings", "/todos", "/auth/session")) {
+            stale.put(path, loginAgain(email));
+        }
+        mvc.perform(call(HttpMethod.PUT, "/auth/password", first, change(password, newPassword)))
+                .andExpect(status().isNoContent());
+        for (String path : List.of("/auth/profile", "/auth/settings", "/todos")) {
+            mvc.perform(call(HttpMethod.GET, path, stale.get(path), null))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.message").value("Die Sitzung ist abgelaufen."));
+        }
+        mvc.perform(call(HttpMethod.GET, "/auth/session", stale.get("/auth/session"), null))
+                .andExpect(status().isOk());
+    }
+
     @Test void sessionWithoutVersionAttributeIsLoggedOut() throws Exception {
         var session = signedIn(newEmail());
         mvc.perform(call(HttpMethod.GET, "/todos", session, null)).andExpect(status().isOk());

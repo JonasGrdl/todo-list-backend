@@ -14,7 +14,7 @@ class TaskService {
                  @Pattern(regexp="niedrig|mittel|hoch") String priority,
                  @Pattern(regexp="offen|erledigt") String status, LocalDate dueDate, Boolean done, Long categoryId, Long teamId,
                  @Pattern(regexp="daily|weekly|monthly|yearly") String recurrence,
-                 @Valid @Size(max=50) List<SubtaskDraft> subtasks,
+                 @Size(max=50) List<@NotNull @Valid SubtaskDraft> subtasks,
                  // Ort als Freitext, höchstens 200 Zeichen. Koordinaten: Breite -90..90, Länge -180..180 Grad.
                  @Size(max=200) String location,
                  @DecimalMin("-90") @DecimalMax("90") Double latitude,
@@ -38,6 +38,8 @@ class TaskService {
     }
     /** Zeitzone für "heute": Termine sind Kalendertage in Deutschland, nicht in UTC. */
     static final ZoneId ZONE = ZoneId.of("Europe/Berlin");
+    private static final LocalDate MIN_DUE = LocalDate.of(1900, 1, 1);
+    private static final LocalDate MAX_DUE = LocalDate.of(2200, 12, 31);
     private final TaskRepository tasks;
     private final Accounts accounts;
     private final Categories categories;
@@ -58,12 +60,15 @@ class TaskService {
         return tasks.findVisible(id, me).orElseThrow(() -> new ApiError(404, "Aufgabe nicht gefunden."));
     }
     /**
-     * Lädt eine Aufgabe zum Ändern mit Schreibsperre und prüft erst danach die Sichtbarkeit (Lock, dann
-     * Prüfung: so sehen zwei gleichzeitige Abschlüsse nacheinander den neuen Stand). Sichtbar heißt Ersteller
+     * Lädt eine Aufgabe zum Ändern: erst Sichtbarkeit prüfen (Fremde bekommen 404, ohne Zeilen sperren zu
+     * können), dann Schreibsperre, dann Sichtbarkeit erneut prüfen (so sehen zwei gleichzeitige Abschlüsse
+     * nacheinander den neuen Stand). Sichtbar heißt Ersteller
      * oder aktives Gruppenmitglied, damit Mitglieder abschließen können. Die Aufgabe liegt schon im
      * Persistence-Context, findVisible liefert dasselbe Objekt (kein Proxy-Zugriff auf t.owner nötig).
      */
     private Task lockedVisible(UUID me, long id) {
+        // Erst ohne Sperre prüfen: Fremde bekommen 404, ohne fremde Zeilen sperren zu können.
+        visible(me, id);
         Task t = tasks.lock(id).orElseThrow(() -> new ApiError(404, "Aufgabe nicht gefunden."));
         visible(me, id);
         return t;
@@ -88,6 +93,10 @@ class TaskService {
     @Transactional(readOnly = true)
     public View get(UUID me, long id) { return new View(visible(me, id), me, teamNames(me)); }
     public View save(UUID owner, Long id, Draft d) {
+        // Fälligkeitsdatum begrenzen, damit die Wiederholungsrechnung nicht überläuft (vor jeder weiteren Logik).
+        if (d.dueDate() != null && (d.dueDate().isBefore(MIN_DUE) || d.dueDate().isAfter(MAX_DUE))) {
+            throw new ApiError(400, "Das Fälligkeitsdatum muss zwischen 1900 und 2200 liegen.");
+        }
         // Update: erst sperren, dann alte Werte lesen (sonst könnten zwei Abschlüsse gleichzeitig denselben alten Stand sehen)
         Task t = id == null ? new Task() : lockedVisible(owner, id);
         boolean isNew = id == null;
@@ -183,7 +192,12 @@ class TaskService {
             // Aufgabe bleibt offen, der Termin springt zum nächsten Tag der Regel; "heute" nach Berliner Zeit
             LocalDate today = LocalDate.ofInstant(clock.instant(), ZONE);
             t.done = false;
-            t.dueDate = Recurrence.next(d.recurrence(), t.recurrenceAnchor, oldDue, today);
+            try {
+                t.dueDate = Recurrence.next(d.recurrence(), t.recurrenceAnchor, oldDue, today);
+            } catch (IllegalStateException | DateTimeException e) {
+                // Defensiv: kein 500, falls die Berechnung trotz Datumsgrenze scheitert.
+                throw new ApiError(400, "Der nächste Termin kann nicht berechnet werden.");
+            }
             for (Subtask s : t.subtasks) s.done = false;
             t.lastCompletedAt = clock.instant();
         }

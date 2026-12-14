@@ -11,7 +11,9 @@ import java.util.UUID;
  * Account gibt. Erst bei der Annahme wird der Account eingetragen.
  */
 @Entity
-@Table(name = "todo_membership", uniqueConstraints = @UniqueConstraint(columnNames = {"team_id", "email"}))
+@Table(name = "todo_membership", uniqueConstraints = @UniqueConstraint(columnNames = {"team_id", "email"}),
+        indexes = {@Index(name = "idx_membership_account", columnList = "account_id"),
+                   @Index(name = "idx_membership_email", columnList = "email")})
 class Membership {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     Long id;

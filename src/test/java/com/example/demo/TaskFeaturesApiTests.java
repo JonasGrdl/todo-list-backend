@@ -445,4 +445,48 @@ class TaskFeaturesApiTests extends ApiTestSupport {
         mvc.perform(call(HttpMethod.GET, "/todos/" + task, s, null))
                 .andExpect(jsonPath("$.location").value("Mensa"));
     }
+
+    // ---- Security-Review: Eingabegrenzen und Indizes ----
+
+    @Test void nullSubtaskRejected() throws Exception {
+        var s = signedIn(newEmail());
+        Map<String, Object> body = draft("Mit null", null, "offen");
+        body.put("subtasks", Collections.singletonList(null));
+        mvc.perform(call(HttpMethod.POST, "/todos", s, body)).andExpect(status().isBadRequest());
+    }
+
+    @Test void dueDateOutOfRangeRejected() throws Exception {
+        var s = signedIn(newEmail());
+        String msg = "Das Fälligkeitsdatum muss zwischen 1900 und 2200 liegen.";
+        mvc.perform(call(HttpMethod.POST, "/todos", s, recurring("1000-01-01", "daily", "offen")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value(msg));
+        mvc.perform(call(HttpMethod.POST, "/todos", s, recurring("9999-12-31", "daily", "offen")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value(msg));
+        mvc.perform(call(HttpMethod.POST, "/todos", s, recurring("1899-12-31", null, "offen")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, recurring("2201-01-01", null, "offen")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, recurring("1900-01-01", "daily", "offen")))
+                .andExpect(status().isCreated());
+        mvc.perform(call(HttpMethod.POST, "/todos", s, recurring("2200-12-31", "daily", "offen")))
+                .andExpect(status().isCreated());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    private boolean hasIndexStartingWith(String table, String column) {
+        Integer n = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEX_COLUMNS
+                WHERE LOWER(TABLE_NAME) = ? AND LOWER(COLUMN_NAME) = ? AND ORDINAL_POSITION = 1""",
+                Integer.class, table, column);
+        return n != null && n > 0;
+    }
+
+    @Test void indexesExist() {
+        org.assertj.core.api.Assertions.assertThat(hasIndexStartingWith("task", "owner_id")).as("task.owner_id").isTrue();
+        org.assertj.core.api.Assertions.assertThat(hasIndexStartingWith("task", "team_id")).as("task.team_id").isTrue();
+        org.assertj.core.api.Assertions.assertThat(hasIndexStartingWith("task", "category_id")).as("task.category_id").isTrue();
+        org.assertj.core.api.Assertions.assertThat(hasIndexStartingWith("todo_membership", "account_id")).as("membership.account_id").isTrue();
+        org.assertj.core.api.Assertions.assertThat(hasIndexStartingWith("todo_membership", "email")).as("membership.email").isTrue();
+    }
 }

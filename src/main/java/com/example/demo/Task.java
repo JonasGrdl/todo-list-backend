@@ -6,6 +6,11 @@ import java.util.*;
 import org.hibernate.annotations.BatchSize;
 
 @Entity
+// Indizes auf den Fremdschlüsselspalten: Sichtbarkeitsabfragen filtern nach Besitzer, Gruppe und Liste.
+@Table(name = "task", indexes = {
+        @Index(name = "idx_task_owner", columnList = "owner_id"),
+        @Index(name = "idx_task_team", columnList = "team_id"),
+        @Index(name = "idx_task_category", columnList = "category_id")})
 public class Task {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     Long id;

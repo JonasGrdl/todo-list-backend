@@ -53,7 +53,14 @@ class SecurityConfig {
                         .requestMatchers("/todos", "/todos/**", "/categories", "/categories/**",
                                 "/teams", "/teams/**").hasRole("VERIFIED")
                         .anyRequest().denyAll())
-                .exceptionHandling(c -> c.authenticationEntryPoint((req, res, ex) -> res.setStatus(401)))
+                .exceptionHandling(c -> c.authenticationEntryPoint((req, res, ex) -> {
+                    res.setStatus(401);
+                    // Wurde die Session gerade wegen eines Passwortwechsels beendet, nennt die Antwort den Grund.
+                    if (req.getAttribute(CredentialsVersionFilter.EXPIRED_ATTRIBUTE) != null) {
+                        res.setContentType("application/json;charset=UTF-8");
+                        res.getWriter().write(CredentialsVersionFilter.EXPIRED_MESSAGE);
+                    }
+                }))
                 .logout(c -> c.logoutUrl("/auth/logout").invalidateHttpSession(true)
                         .deleteCookies("JSESSIONID").logoutSuccessHandler((req, res, auth) -> res.setStatus(204)))
                 .build();
