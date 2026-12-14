@@ -15,18 +15,23 @@ class AccountDeletion {
     private final Accounts accounts;
     private final Confirmations confirmations;
     private final TaskRepository tasks;
+    private final Categories categories;
 
-    AccountDeletion(Accounts accounts, Confirmations confirmations, TaskRepository tasks) {
+    AccountDeletion(Accounts accounts, Confirmations confirmations, TaskRepository tasks, Categories categories) {
         this.accounts = accounts;
         this.confirmations = confirmations;
         this.tasks = tasks;
+        this.categories = categories;
     }
 
+    /** Löscht alle Daten des Accounts in einer Transaktion: erst Aufgaben, dann Listen, dann Tokens, zuletzt den Account. */
     @Transactional
     void delete(UUID id) {
         // Entity-Löschung statt JPQL-Bulk-Delete: so werden später auch abhängige Tabellen
         // (z. B. Untertasks als ElementCollection) automatisch mitgelöscht.
         tasks.deleteAll(tasks.findByOwner_Id(id));
+        // Listen gehören dem Account ebenfalls und müssen vor ihm weg.
+        categories.deleteAll(categories.findByOwner_IdOrderByNameAsc(id));
         // Bestätigungstokens hängen per Fremdschlüssel am Account und müssen vor ihm weg.
         confirmations.revoke(id);
         accounts.deleteById(id);
