@@ -32,7 +32,7 @@ class MailerTests {
         response(200, "{\"Messages\":[{\"Status\":\"success\"}]}");
         assertThat(mailer("public").send("recipient@example.net", "proof")).isTrue();
         var captor = ArgumentCaptor.forClass(HttpRequest.class);
-        verify(client).send(captor.capture(), any(HttpResponse.BodyHandler.class));
+        verify(client).send(captor.capture(), any());
         var request = captor.getValue();
         assertThat(request.uri().toString()).isEqualTo("https://api.mailjet.com/v3.1/send");
         assertThat(request.headers().firstValue("Authorization")).contains("Basic cHVibGljOnNlY3JldA==");

@@ -20,12 +20,3 @@ interface Accounts extends JpaRepository<Account, UUID> {
     @Query("select a from Account a where a.id = :id")
     Optional<Account> lock(@Param("id") UUID id);
 }
-
-interface Confirmations extends JpaRepository<Confirmation, String> {
-    @Modifying
-    @Query("delete from Confirmation c where c.account.id = :id")
-    void revoke(@Param("id") UUID id);
-
-    @Query("select c.account.id from Confirmation c where c.hash = :hash")
-    Optional<UUID> owner(@Param("hash") String hash);
-}

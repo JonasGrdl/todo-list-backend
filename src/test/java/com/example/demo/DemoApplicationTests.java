@@ -7,9 +7,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.*;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -30,6 +32,7 @@ class DemoApplicationTests {
     @Autowired ObjectMapper json;
     @Autowired Accounts accounts;
     @Autowired TaskRepository tasks;
+    @Autowired JdbcTemplate jdbc;
     @MockitoBean Mailer mail;
     @MockitoBean Clock clock;
     MockMvc mvc;
@@ -80,7 +83,7 @@ class DemoApplicationTests {
         String longest = "🔑".repeat(126) + "  ";
         mvc.perform(register(email, "J", password)).andExpect(status().isBadRequest());
         mvc.perform(register(email, "J".repeat(51), password)).andExpect(status().isBadRequest());
-        mvc.perform(register(email, "Jonas", "🔑".repeat(14))).andExpect(status().isBadRequest());
+        mvc.perform(register(email, "Jonas", "🔑".repeat(7))).andExpect(status().isBadRequest());
         mvc.perform(register(email, "Jonas", longest + " ")).andExpect(status().isBadRequest());
         mvc.perform(register(email, "🔑".repeat(50), longest)).andExpect(status().isAccepted());
         mvc.perform(postJson("/auth/login", Map.of("email", email, "password", longest.strip())))
@@ -154,6 +157,7 @@ class DemoApplicationTests {
     @Test void ownerIsolationIncludingLegacyRows() throws Exception {
         Task legacy = new Task();
         legacy.name = "Alt";
+        legacy.priority = "mittel";
         tasks.save(legacy);
         var me = signedIn();
         mvc.perform(get("/todos").session(me)).andExpect(content().json("[]"));
@@ -168,6 +172,46 @@ class DemoApplicationTests {
                 .andExpect(status().isNotFound());
         mvc.perform(delete(path).session(other).with(csrf())).andExpect(status().isNotFound());
         mvc.perform(get(path).session(me)).andExpect(jsonPath("$.name").value("Seminar"));
+    }
+    @Test
+    @Sql(statements = {
+        "ALTER TABLE task ALTER COLUMN title SET NOT NULL",
+        "ALTER TABLE task ALTER COLUMN status SET NOT NULL",
+        "ALTER TABLE task ALTER COLUMN priority SET NOT NULL",
+        "ALTER TABLE task ADD CONSTRAINT task_title_not_blank CHECK (length(trim(title)) > 0)",
+        "ALTER TABLE task ADD CONSTRAINT task_status_valid CHECK (status IN ('OPEN', 'DONE'))",
+        "ALTER TABLE task ADD CONSTRAINT task_priority_valid CHECK (priority IN ('LOW', 'MEDIUM', 'HIGH'))"
+    })
+    @Sql(statements = {
+        "ALTER TABLE task DROP CONSTRAINT task_priority_valid",
+        "ALTER TABLE task DROP CONSTRAINT task_status_valid",
+        "ALTER TABLE task DROP CONSTRAINT task_title_not_blank",
+        "ALTER TABLE task ALTER COLUMN priority DROP NOT NULL",
+        "ALTER TABLE task ALTER COLUMN title DROP NOT NULL",
+        "ALTER TABLE task ALTER COLUMN status DROP NOT NULL"
+    }, executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+    void createsAndUpdatesTasksUnderRenderSchemaConstraints() throws Exception {
+        var session = signedIn();
+        var response = mvc.perform(postJson("/todos", Map.of("name", "Seminar")).session(session))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("offen"))
+                .andExpect(jsonPath("$.priority").value("mittel"))
+                .andReturn().getResponse();
+        long id = json.readTree(response.getContentAsString()).get("id").asLong();
+        String path = "/todos/" + id;
+        String legacyColumns = "select title, status, priority from task where id = ?";
+        assertThat(jdbc.queryForMap(legacyColumns, id)).containsEntry("title", "Seminar")
+                .containsEntry("status", "OPEN").containsEntry("priority", "MEDIUM");
+        mvc.perform(put(path).session(session).with(csrf())
+                .contentType("application/json")
+                .content(json.writeValueAsString(Map.of(
+                        "name", "Seminar bearbeiten", "status", "erledigt", "priority", "hoch"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.done").value(true));
+        assertThat(jdbc.queryForMap(legacyColumns, id)).containsEntry("title", "Seminar bearbeiten")
+                .containsEntry("status", "DONE").containsEntry("priority", "HIGH");
+        mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Seminar bearbeiten"))
+                .andExpect(jsonPath("$.status").value("erledigt"))
+                .andExpect(jsonPath("$.priority").value("hoch"));
     }
     @Test void csrfRequiredAndLogoutInvalidates() throws Exception {
         var session = signedIn();

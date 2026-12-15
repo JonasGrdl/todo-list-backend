@@ -106,12 +106,12 @@ class AccountApiTests extends ApiTestSupport {
 
     @Test void passwordLengthCountsCodepoints() throws Exception {
         String emoji = new String(Character.toChars(0x1F600));
-        String fifteen = emoji.repeat(15);
-        assertThat(fifteen.length()).isEqualTo(30);
+        String eight = emoji.repeat(8);
+        assertThat(eight.length()).isEqualTo(16);
         var session = signedIn(newEmail());
-        mvc.perform(call(HttpMethod.PUT, "/auth/password", session, change(password, emoji.repeat(14))))
+        mvc.perform(call(HttpMethod.PUT, "/auth/password", session, change(password, emoji.repeat(7))))
                 .andExpect(status().isBadRequest());
-        mvc.perform(call(HttpMethod.PUT, "/auth/password", session, change(password, fifteen)))
+        mvc.perform(call(HttpMethod.PUT, "/auth/password", session, change(password, eight)))
                 .andExpect(status().isNoContent());
     }
 

@@ -17,7 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Transactional
 class TeamService {
-    record Draft(@NotBlank @Size(max = 60) String name) {}
+    record Draft(@NotNull String name) {}
     // Einzuladende Adresse; der Kompakt-Konstruktor normalisiert wie AuthController (strip + lowercase),
     // damit "Anna@Example.org " und "anna@example.org" dieselbe Adresse sind.
     record Invite(@NotBlank @Email @Size(max = 254) String email) {

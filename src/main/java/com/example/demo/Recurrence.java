@@ -14,7 +14,7 @@ final class Recurrence {
     static final Set<String> RULES = Set.of("daily", "weekly", "monthly", "yearly");
 
     // Obergrenze für k: verhindert eine Endlosschleife, falls etwas unerwartet schiefläuft
-    private static final long MAX_STEPS = 100_000L;
+    private static final long MAX_STEPS = 120_000L;
 
     // Hilfsklasse ohne Objekte: der Konstruktor ist privat, es wird nur die statische Methode next benutzt
     private Recurrence() {}
@@ -33,7 +33,7 @@ final class Recurrence {
      * @param today  heutiges Datum
      * @return der nächste Fälligkeitstermin
      * @throws IllegalArgumentException bei unbekannter oder fehlender Regel und bei fehlenden Datumswerten
-     * @throws IllegalStateException    wenn kein Termin innerhalb von 100.000 Schritten gefunden wird
+     * @throws IllegalStateException    wenn kein Termin innerhalb von 120.000 Schritten gefunden wird
      */
     static LocalDate next(String rule, LocalDate anchor, LocalDate due, LocalDate today) {
         // Set.of(...).contains(null) würde eine NullPointerException werfen, deshalb zuerst prüfen
@@ -69,7 +69,7 @@ final class Recurrence {
     }
 
     // Übersetzt die Regel in die passende Zeiteinheit (Tag, Woche, Monat oder Jahr)
-    private static ChronoUnit unitOf(String rule) {
+    static ChronoUnit unitOf(String rule) {
         return switch (rule) {
             case "daily" -> ChronoUnit.DAYS;
             case "weekly" -> ChronoUnit.WEEKS;

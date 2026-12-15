@@ -25,5 +25,5 @@ class TodoController {
         return service.save(owner, id, draft);
     }
     @DeleteMapping("/{id}") @ResponseStatus(HttpStatus.NO_CONTENT)
-    void delete(@AuthenticationPrincipal UUID owner, @PathVariable long id) { service.delete(owner, id); }
+    void delete(@AuthenticationPrincipal UUID owner, @PathVariable long id, @RequestParam(defaultValue="false") boolean following) { service.delete(owner, id, following); }
 }

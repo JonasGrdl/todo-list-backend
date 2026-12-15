@@ -47,7 +47,7 @@ class SecurityConfig {
                 .addFilterAfter(new CredentialsVersionFilter(accounts), SecurityContextHolderFilter.class)
                 // Reihenfolge ist wichtig: die erste passende Regel gilt. Geschützte /auth-Pfade stehen
                 // vor dem allgemeinen /auth/** (permitAll); alles Unbekannte fällt auf denyAll.
-                .authorizeHttpRequests(c -> c
+                .authorizeHttpRequests(c -> c.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers("/auth/profile", "/auth/password", "/auth/account", "/auth/settings").hasRole("VERIFIED")
                         .requestMatchers("/auth/**").permitAll()
                         .requestMatchers("/todos", "/todos/**", "/categories", "/categories/**",

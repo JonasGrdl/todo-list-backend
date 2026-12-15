@@ -195,8 +195,8 @@ class SharingApiTests extends ApiTestSupport {
         done.put("dueDate", "2026-01-31");
         done.put("recurrence", "weekly");
         put(b, task, done).andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("offen"))
-                .andExpect(jsonPath("$.dueDate").value("2026-02-07"));
+                .andExpect(jsonPath("$.status").value("erledigt"))
+                .andExpect(jsonPath("$.dueDate").value("2026-01-31"));
     }
 
     @Test void removedMemberLosesAccess() throws Exception {

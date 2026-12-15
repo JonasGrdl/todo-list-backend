@@ -74,4 +74,18 @@ Der erste Schreibaufruf benötigt ebenfalls CSRF. Das Frontend holt den Wert vor
 
 Die Mailjet-Anbindung wurde mit JDK 25 direkt gegen die lokal vorhandenen Bibliotheken kompiliert und mit drei JUnit-Tests geprüft: korrekte Authentifizierung/Empfänger/Bestätigungslink, Providerfehler einschließlich Nachrichtenfehler bei HTTP 200 sowie fehlende Zugangsdaten ohne Versand. Alle drei Tests sind erfolgreich; es wurde dabei keine echte Mail verschickt.
 
-Der vollständige Gradle-Lauf (`test bootJar`) ist lokal durch eine Socket-Sperre des Gradle-Daemons blockiert. Für den separaten Lauf der bestehenden Spring-Security-Integrationssuite fehlen lokal einige Abhängigkeiten. Vollständiger Build und Integrationssuite müssen deshalb noch in CI beziehungsweise einer Umgebung mit verfügbaren Abhängigkeiten laufen. Der echte Versandtest folgt nach Hinterlegung der Mailjet-Zugangsdaten in Render.
+## JustToDoIt – gemeinsamer Stand
+
+Basis ist `origin/feature/app-erweiterung` (c8a8970), zusammen mit dem Vue-Frontend (0581946). Beide Arbeitsbranches heißen `feature/justtodoit-feedback`. Die Schreibkompatibilität für die älteren Render-Spalten title, status und priority stammt aus main (8366127).
+
+Neue Passwörter haben 8 bis 128 Unicode-Codepoints. Nur mit `APP_DEMO_ENABLED=true` legt der Start drei bestätigte, gewöhnliche Nutzer admin1@example.test bis admin3@example.test an. Das Anfangspasswort entspricht jeweils dem Teil vor dem @. Nur mit isolierten Demodaten verwenden. Vorhandene Konten bleiben unverändert. Ausschalten beendet die Initialisierung, entfernt aber keine bereits erstellten Konten.
+
+### Schema und Serien
+
+Vor der ersten Aktualisierung die Datenbank sichern. Die vorhandene Einstellung `spring.jpa.hibernate.ddl-auto=update` ergänzt die nullable Spalten due_time, series_id, slot_date, series_template, request_id, next_slot und shift_days auf task sowie die eindeutigen Schlüssel (series_id, slot_date) und (owner_id, request_id). Es gibt keinen separaten Flyway-Schritt. Interne Vorlagen sind durch series_template=true gekennzeichnet und fehlen in den Aufgabenabfragen. Beim Start werden bisherige Wiederholungen mit Datum und Besitzer unter Beibehaltung von ID und Anker ergänzt. Aufgaben ohne Wiederholung bleiben unverändert.
+
+- `dueDate` ist ein lokaler Kalendertag von 1900 bis 2200. `dueTime` ist optional im Format HH:mm. Es erfolgt keine Umrechnung in UTC.
+- POST /todos akzeptiert zu recurrence entweder recurrenceUntil (einschließlich) oder recurrenceCount (inklusive erstem Termin). Für erneute POST-Versuche dieselbe requestId (UUID) je Erstellung verwenden.
+- Ohne Grenze gilt das Fenster von heute bis einschließlich heute + 89 Tage in Europe/Berlin. Ein späterer Start wird als Vorlage vorgemerkt. Der Server füllt beim Start und täglich um Mitternacht auf. Abhaken verändert ausschließlich den gewählten Task.
+- PUT /todos/{id} mit following=true und DELETE /todos/{id}?following=true umfassen auch alle folgenden Vorkommen. Die Reihenfolge folgt den ursprünglichen Terminen. Verschiebungen wirken als Tagesdifferenz. Der Rhythmus bleibt erhalten. Nur der Ersteller darf die ganze Folge ändern oder löschen.
+- Die Routen /todos/teams und /todos/categories einschließlich Unterpfaden nutzen die bestehenden Proxyregeln. /teams und /categories bleiben für bisherige Clients verfügbar. Anlegen liefert 201 mit JSON, Löschen 204 ohne Inhalt.

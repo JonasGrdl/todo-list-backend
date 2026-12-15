@@ -4,6 +4,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 class ApiError extends RuntimeException {
+    private static final long serialVersionUID = 1L;
     final int status;
     ApiError(int status, String message) { super(message); this.status = status; }
     static ApiError limited() { return new ApiError(429, "Zu viele Versuche. Bitte versuche es später erneut."); }

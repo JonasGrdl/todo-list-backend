@@ -222,49 +222,124 @@ class TaskFeaturesApiTests extends ApiTestSupport {
         return recurring("Wiederholung", dueDate, recurrence, status, null, "mittel", List.of());
     }
 
-    @Test void completingMonthlyTaskRollsForward() throws Exception {
+    @org.springframework.beans.factory.annotation.Autowired SeriesSchedule schedule;
+
+    @Test void monthlySeriesAndRepeatedCompletion() throws Exception {
+        var s = signedIn(newEmail());
+        var body = recurring("2026-01-31", "monthly", "offen");
+        body.put("recurrenceCount", 3);
+        body.put("requestId", UUID.randomUUID());
+        body.put("dueTime", "00:00");
+        long id = createTask(s, body);
+        org.junit.jupiter.api.Assertions.assertEquals(id, createTask(s, body));
+        body.put("status", "erledigt");
+        for (int i=0; i<2; i++) mvc.perform(call(HttpMethod.PUT, "/todos/"+id, s, body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("erledigt"))
+                .andExpect(jsonPath("$.dueDate").value("2026-01-31"));
+        mvc.perform(call(HttpMethod.GET, "/todos", s, null))
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[*].dueDate", org.hamcrest.Matchers.containsInAnyOrder("2026-01-31","2026-02-28","2026-03-31")))
+                .andExpect(jsonPath("$[2].dueTime").value("00:00"));
+    }
+
+    @Test void rollingWindowAndExceptions() throws Exception {
         String email = newEmail();
         var s = signedIn(email);
-        var subs = List.<Map<String, Object>>of(Map.of("title", "a", "done", true));
-        long task = createTask(s, recurring("Miete", "2026-01-31", "monthly", "offen", null, "mittel", subs));
-        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s,
-                recurring("Miete", "2026-01-31", "monthly", "erledigt", null, "mittel", subs)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("offen"))
-                .andExpect(jsonPath("$.dueDate").value("2026-02-28"))
-                .andExpect(jsonPath("$.lastCompletedAt").value("2026-01-31T10:00:00Z"))
-                .andExpect(jsonPath("$.subtasks[0].done").value(false));
-        at(java.time.Instant.parse("2026-02-28T10:00:00Z"));
-        // Die Session endet nach 24 h (SessionLifetime), nach dem Zeitsprung neu anmelden
+        var body = recurring("2026-01-31", "daily", "offen");
+        long first = createTask(s, body);
+        var rows = read(mvc.perform(call(HttpMethod.GET, "/todos", s, null))
+                .andExpect(jsonPath("$.length()").value(90)));
+        long second = rows.get(1).get("id").asLong();
+        long third = rows.get(2).get("id").asLong();
+        mvc.perform(call(HttpMethod.DELETE, "/todos/"+first,s,null)).andExpect(status().isNoContent());
+        body.put("name","Ausnahme");
+        body.put("dueDate","2026-02-01");
+        mvc.perform(call(HttpMethod.PUT,"/todos/"+second,s,body)).andExpect(status().isOk());
+        at(java.time.Instant.parse("2026-01-31T23:30:00Z"));
+        schedule.run();
+        schedule.run();
         s = loginAgain(email);
-        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s,
-                recurring("Miete", "2026-02-28", "monthly", "erledigt", null, "mittel", subs)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("offen"))
-                .andExpect(jsonPath("$.dueDate").value("2026-03-31"));
+        mvc.perform(call(HttpMethod.GET, "/todos", s, null)).andExpect(jsonPath("$.length()").value(90))
+                .andExpect(jsonPath("$[?(@.name == 'Ausnahme')]").value(org.hamcrest.Matchers.hasSize(1)));
+        body.put("following", true);
+        body.put("name","Serie");
+        body.put("dueDate","2026-02-02");
+        mvc.perform(call(HttpMethod.PUT,"/todos/"+third,s,body)).andExpect(status().isOk());
+        mvc.perform(call(HttpMethod.GET,"/todos",s,null))
+                .andExpect(jsonPath("$[?(@.name == 'Serie')]").value(org.hamcrest.Matchers.hasSize(89)));
+        mvc.perform(call(HttpMethod.DELETE,"/todos/"+third+"?following=true",s,null)).andExpect(status().isNoContent());
+        schedule.run();
+        mvc.perform(call(HttpMethod.GET,"/todos",s,null)).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].name").value("Ausnahme"));
     }
 
-    @Test void staleCompletionIsRejected() throws Exception {
-        var s = signedIn(newEmail());
-        long task = createTask(s, recurring("2026-01-31", "monthly", "offen"));
-        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-31", "monthly", "erledigt")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.dueDate").value("2026-02-28"));
-        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-31", "monthly", "erledigt")))
-                .andExpect(status().isConflict());
-        mvc.perform(call(HttpMethod.GET, "/todos/" + task, s, null))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.dueDate").value("2026-02-28"))
-                .andExpect(jsonPath("$.status").value("offen"));
+    @Test void futureStartAndTimeBoundaries() throws Exception {
+        String email = newEmail();
+        var s = signedIn(email);
+        mvc.perform(call(HttpMethod.POST,"/todos",s,Map.of("name","Zeit","dueTime","12:30")))
+                .andExpect(status().isBadRequest());
+        var body = recurring("2026-05-01","weekly","offen");
+        body.put("dueTime","23:59");
+        createTask(s,body);
+        mvc.perform(call(HttpMethod.GET,"/todos",s,null)).andExpect(jsonPath("$.length()").value(0));
+        at(java.time.Instant.parse("2026-01-31T23:00:00Z"));
+        schedule.run();
+        mvc.perform(call(HttpMethod.GET,"/todos",loginAgain(email),null))
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].dueTime").value("23:59"));
     }
 
-    @Test void todayUsesBerlinTime() throws Exception {
+    @Test void inclusiveEndAndMidnight() throws Exception {
         var s = signedIn(newEmail());
-        at(java.time.Instant.parse("2026-01-30T23:30:00Z"));
-        long task = createTask(s, recurring("2026-01-30", "daily", "offen"));
-        mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-01-30", "daily", "erledigt")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.dueDate").value("2026-02-01"));
+        var body = recurring("2028-02-28", "daily", "offen");
+        body.put("recurrenceUntil", "2028-03-01");
+        body.put("dueTime", "24:00");
+        mvc.perform(call(HttpMethod.POST, "/todos", s, body)).andExpect(status().isBadRequest());
+        body.remove("dueTime");
+        createTask(s, body);
+        mvc.perform(call(HttpMethod.GET, "/todos", s, null))
+                .andExpect(jsonPath("$[*].dueDate", org.hamcrest.Matchers.containsInAnyOrder(
+                        "2028-02-28", "2028-02-29", "2028-03-01")))
+                .andExpect(jsonPath("$[0].dueTime").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test void legacyAnchorSurvivesConcurrentReplenishment() throws Exception {
+        String email = newEmail();
+        var session = signedIn(email);
+        long id = createTask(session, Map.of("name", "Alt", "dueDate", "2026-02-28"));
+        jdbc.update("update task set recurrence = 'monthly', recurrence_anchor = date '2026-01-31' where id = ?", id);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(schedule::run);
+            var b = pool.submit(schedule::run);
+            a.get();
+            b.get();
+        }
+        mvc.perform(call(HttpMethod.GET, "/todos", session, null))
+                .andExpect(jsonPath("$[*].dueDate", org.hamcrest.Matchers.containsInAnyOrder(
+                        "2026-02-28", "2026-03-31", "2026-04-30")));
+        mvc.perform(call(HttpMethod.GET, "/todos/"+id, session, null))
+                .andExpect(jsonPath("$.seriesId").isNotEmpty());
+    }
+
+    @Test void concurrentCreationAndShiftedWindow() throws Exception {
+        String email = newEmail();
+        var a = signedIn(email);
+        var b = loginAgain(email);
+        var body = recurring("2026-01-31", "daily", "offen");
+        body.put("requestId", UUID.randomUUID());
+        long first;
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var left = pool.submit(() -> createTask(a, body));
+            var right = pool.submit(() -> createTask(b, body));
+            first = left.get();
+            org.junit.jupiter.api.Assertions.assertEquals(first, right.get());
+        }
+        body.put("following", true);
+        body.put("dueDate", "2026-01-30");
+        mvc.perform(call(HttpMethod.PUT, "/todos/"+first, a, body)).andExpect(status().isOk());
+        schedule.run();
+        mvc.perform(call(HttpMethod.GET, "/todos", a, null))
+                .andExpect(jsonPath("$.length()").value(91))
+                .andExpect(jsonPath("$[?(@.dueDate == '2026-04-30')]").value(org.hamcrest.Matchers.hasSize(1)));
     }
 
     @Test void recurrenceNeedsDueDate() throws Exception {
@@ -302,7 +377,7 @@ class TaskFeaturesApiTests extends ApiTestSupport {
                 .andExpect(jsonPath("$.dueDate").value("2026-01-31"));
     }
 
-    @Test void changingRecurrenceResetsAnchor() throws Exception {
+    @Test void individualEditKeepsDateOnCompletion() throws Exception {
         var s = signedIn(newEmail());
         long task = createTask(s, recurring("2026-01-31", "monthly", "offen"));
         mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-02-10", "monthly", "offen")))
@@ -310,7 +385,7 @@ class TaskFeaturesApiTests extends ApiTestSupport {
                 .andExpect(jsonPath("$.dueDate").value("2026-02-10"));
         mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s, recurring("2026-02-10", "monthly", "erledigt")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.dueDate").value("2026-03-10"));
+                .andExpect(jsonPath("$.dueDate").value("2026-02-10"));
     }
 
     @Test void completingKeepsListAndOtherFields() throws Exception {
@@ -320,8 +395,8 @@ class TaskFeaturesApiTests extends ApiTestSupport {
         mvc.perform(call(HttpMethod.PUT, "/todos/" + task, s,
                 recurring("Putzen", "2026-01-31", "monthly", "erledigt", list, "hoch", List.of())))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("offen"))
-                .andExpect(jsonPath("$.dueDate").value("2026-02-28"))
+                .andExpect(jsonPath("$.status").value("erledigt"))
+                .andExpect(jsonPath("$.dueDate").value("2026-01-31"))
                 .andExpect(jsonPath("$.categoryId").value(list))
                 .andExpect(jsonPath("$.priority").value("hoch"))
                 .andExpect(jsonPath("$.name").value("Putzen"));

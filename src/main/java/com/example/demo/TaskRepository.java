@@ -1,8 +1,7 @@
 package com.example.demo;
 
-import jakarta.persistence.LockModeType;
 import java.util.*;
-import org.springframework.data.jpa.repository.Lock;
+import java.time.LocalDate;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -12,12 +11,16 @@ interface TaskRepository extends JpaRepository<Task, Long> {
     List<Task> findByOwner_Id(UUID owner);
     Optional<Task> findByIdAndOwner_Id(long id, UUID owner);
 
-    // Lädt die Aufgabe mit Schreibsperre (SELECT ... FOR UPDATE; läuft in H2 und PostgreSQL). Eine zweite
-    // gleichzeitige Änderung wartet, bis die erste Transaktion fertig ist, und liest dann den neuen Stand.
-    // Nur so kann ein doppelter Abschluss den Termin nicht zweimal weiterschieben.
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select t from Task t where t.id = :id")
-    Optional<Task> lock(@Param("id") long id);
+    Optional<Task> findByOwnerIdAndRequestId(UUID owner, UUID request);
+    List<Task> findBySeriesIdOrderBySlotDate(UUID seriesId);
+
+    @Query("select distinct t.ownerId from Task t where t.ownerId is not null and "
+            + "(t.nextSlot <= :end or (t.seriesId is null and t.recurrence is not null and t.dueDate is not null))")
+    List<UUID> pendingOwners(LocalDate end);
+
+    @Query("select t from Task t where t.ownerId = :owner and "
+            + "(t.nextSlot <= :end or (t.seriesId is null and t.recurrence is not null and t.dueDate is not null))")
+    List<Task> pending(UUID owner, LocalDate end);
 
     // Nimmt alle Aufgaben aus einer Liste heraus (category_id = null), bevor die Liste gelöscht wird.
     // flushAutomatically: offene Änderungen werden vorher geschrieben. clearAutomatically: der Persistence-Context
@@ -28,12 +31,16 @@ interface TaskRepository extends JpaRepository<Task, Long> {
 
     // Sichtbar = eigene Aufgaben ODER Aufgaben einer Gruppe, in der der Nutzer AKTIVES Mitglied ist
     // (nur eingeladen reicht nicht). Parameter per Bindung, nie per String-Bau.
-    @Query("select t from Task t where t.ownerId = :me or t.teamId in "
-            + "(select m.teamId from Membership m where m.accountId = :me and m.status = 'active')")
+    @Query("select t from Task t where t.seriesTemplate is null and (t.ownerId = :me or t.teamId in "
+            + "(select m.teamId from Membership m where m.accountId = :me and m.status = 'active'))")
     List<Task> findVisible(@Param("me") UUID me);
 
+    @Query("select t.ownerId from Task t where t.seriesTemplate is null and t.id = :id and (t.ownerId = :me or t.teamId in "
+            + "(select m.teamId from Membership m where m.accountId = :me and m.status = 'active'))")
+    Optional<UUID> visibleOwner(@Param("id") long id, @Param("me") UUID me);
+
     // Wie oben, aber nur eine Aufgabe; leer = nicht vorhanden oder nicht sichtbar (beides gleich -> 404).
-    @Query("select t from Task t where t.id = :id and (t.ownerId = :me or t.teamId in "
+    @Query("select t from Task t where t.seriesTemplate is null and t.id = :id and (t.ownerId = :me or t.teamId in "
             + "(select m.teamId from Membership m where m.accountId = :me and m.status = 'active'))")
     Optional<Task> findVisible(@Param("id") long id, @Param("me") UUID me);
 

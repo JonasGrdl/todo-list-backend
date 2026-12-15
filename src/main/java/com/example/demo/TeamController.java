@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.*;
 
 /** HTTP-Schnittstelle für Gruppen unter /teams. Die Nutzer-ID kommt aus der Session. */
 @RestController
-@RequestMapping("/teams")
+@RequestMapping({"/teams", "/todos/teams"})
 class TeamController {
     private final TeamService service;
     TeamController(TeamService service) { this.service = service; }

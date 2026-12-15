@@ -18,7 +18,9 @@ class TaskService {
                  // Ort als Freitext, höchstens 200 Zeichen. Koordinaten: Breite -90..90, Länge -180..180 Grad.
                  @Size(max=200) String location,
                  @DecimalMin("-90") @DecimalMax("90") Double latitude,
-                 @DecimalMin("-180") @DecimalMax("180") Double longitude) {}
+                 @DecimalMin("-180") @DecimalMax("180") Double longitude,
+                 @Pattern(regexp="([01][0-9]|2[0-3]):[0-5][0-9]") String dueTime,
+                 LocalDate recurrenceUntil, @Min(1) Integer recurrenceCount, Boolean following, UUID requestId) {}
     /** Eingabe eines Untertasks; Titel nicht leer und höchstens 120 Zeichen; done fehlt = false (Boolean, da fehlende Primitive in Records null ergeben). */
     record SubtaskDraft(@NotBlank @Size(max=120) String title, Boolean done) {}
     record SubtaskView(String title, boolean done) {}
@@ -26,28 +28,30 @@ class TaskService {
                 LocalDate dueDate, Instant createdAt, Instant updatedAt, Long categoryId,
                 String recurrence, Instant lastCompletedAt, List<SubtaskView> subtasks,
                 String location, Double latitude, Double longitude,
-                Long teamId, String teamName, boolean mine) {
+                Long teamId, String teamName, boolean mine, String dueTime, UUID seriesId) {
         // categoryId nur für den Ersteller: Listen sind privat und gehören nicht in fremde Antworten.
         View(Task t, UUID me, Map<Long, String> teamNames) {
             this(t.id, t.name, t.description, t.priority, t.done ? "erledigt" : "offen", t.done,
                     t.dueDate, t.createdAt, t.updatedAt, me.equals(t.ownerId) ? t.categoryId : null, t.recurrence, t.lastCompletedAt,
                     t.subtasks.stream().map(s -> new SubtaskView(s.title, s.done)).toList(),
                     t.location, t.latitude, t.longitude,
-                    t.teamId, t.teamId == null ? null : teamNames.get(t.teamId), me.equals(t.ownerId));
+                    t.teamId, t.teamId == null ? null : teamNames.get(t.teamId), me.equals(t.ownerId), t.dueTime, t.seriesId);
         }
     }
     /** Zeitzone für "heute": Termine sind Kalendertage in Deutschland, nicht in UTC. */
     static final ZoneId ZONE = ZoneId.of("Europe/Berlin");
-    private static final LocalDate MIN_DUE = LocalDate.of(1900, 1, 1);
-    private static final LocalDate MAX_DUE = LocalDate.of(2200, 12, 31);
+    static final LocalDate MIN_DUE = LocalDate.of(1900, 1, 1);
+    static final LocalDate MAX_DUE = LocalDate.of(2200, 12, 31);
     private final TaskRepository tasks;
     private final Accounts accounts;
     private final Categories categories;
     private final Clock clock;
     private final Teams teams;
     private final Memberships memberships;
-    TaskService(TaskRepository tasks, Accounts accounts, Categories categories, Clock clock,
+    private final Series series;
+    TaskService(Series series, TaskRepository tasks, Accounts accounts, Categories categories, Clock clock,
                 Teams teams, Memberships memberships) {
+        this.series = series;
         this.teams = teams;
         this.memberships = memberships;
         this.categories = categories;
@@ -59,19 +63,10 @@ class TaskService {
     private Task visible(UUID me, long id) {
         return tasks.findVisible(id, me).orElseThrow(() -> new ApiError(404, "Aufgabe nicht gefunden."));
     }
-    /**
-     * Lädt eine Aufgabe zum Ändern: erst Sichtbarkeit prüfen (Fremde bekommen 404, ohne Zeilen sperren zu
-     * können), dann Schreibsperre, dann Sichtbarkeit erneut prüfen (so sehen zwei gleichzeitige Abschlüsse
-     * nacheinander den neuen Stand). Sichtbar heißt Ersteller
-     * oder aktives Gruppenmitglied, damit Mitglieder abschließen können. Die Aufgabe liegt schon im
-     * Persistence-Context, findVisible liefert dasselbe Objekt (kein Proxy-Zugriff auf t.owner nötig).
-     */
     private Task lockedVisible(UUID me, long id) {
-        // Erst ohne Sperre prüfen: Fremde bekommen 404, ohne fremde Zeilen sperren zu können.
-        visible(me, id);
-        Task t = tasks.lock(id).orElseThrow(() -> new ApiError(404, "Aufgabe nicht gefunden."));
-        visible(me, id);
-        return t;
+        UUID owner = tasks.visibleOwner(id, me).orElseThrow(() -> new ApiError(404, "Aufgabe nicht gefunden."));
+        accounts.lock(owner).orElseThrow();
+        return visible(me, id);
     }
     // Namen der Gruppen des Aufrufers in einer Abfrage. unproxy: Task.team-Proxys liegen evtl. schon im
     // Persistence-Context, auf ihnen wäre der Feldzugriff leer.
@@ -97,6 +92,20 @@ class TaskService {
         if (d.dueDate() != null && (d.dueDate().isBefore(MIN_DUE) || d.dueDate().isAfter(MAX_DUE))) {
             throw new ApiError(400, "Das Fälligkeitsdatum muss zwischen 1900 und 2200 liegen.");
         }
+        if (d.dueTime() != null && d.dueDate() == null)
+            throw new ApiError(400, "Eine Uhrzeit braucht ein Datum.");
+        if (d.recurrence() == null && (d.recurrenceUntil() != null || d.recurrenceCount() != null))
+            throw new ApiError(400, "Bitte wähle eine Wiederholung.");
+        if (id == null && d.requestId() != null) {
+            accounts.lock(owner).orElseThrow();
+            var existing = tasks.findByOwnerIdAndRequestId(owner, d.requestId());
+            if (existing.isPresent()) {
+                Task template = existing.get();
+                Task first = tasks.findBySeriesIdOrderBySlotDate(template.seriesId).stream()
+                        .filter(item -> item.slotDate != null).findFirst().orElse(template);
+                return new View(first, owner, teamNames(owner));
+            }
+        }
         // Update: erst sperren, dann alte Werte lesen (sonst könnten zwei Abschlüsse gleichzeitig denselben alten Stand sehen)
         Task t = id == null ? new Task() : lockedVisible(owner, id);
         boolean isNew = id == null;
@@ -110,13 +119,13 @@ class TaskService {
             throw new ApiError(400, "Wiederholende Aufgaben brauchen ein Fälligkeitsdatum.");
         }
         boolean wantsDone = d.status() == null ? Boolean.TRUE.equals(d.done()) : "erledigt".equals(d.status());
-        // Regel 3: Abschluss einer offenen wiederholenden Aufgabe schiebt den Termin weiter
-        boolean rollForward = !isNew && !wasDone && wantsDone && d.recurrence() != null;
-        if (rollForward && !d.dueDate().equals(oldDue)) {
-            // Der Client kennt einen veralteten Stand (z. B. Doppelklick): nichts speichern. Die Transaktion wird
-            // zurückgerollt, weil ApiError eine RuntimeException ist; es wurde bis hierhin nichts verändert.
-            throw new ApiError(409, "Die Aufgabe wurde inzwischen geändert. Bitte lade die Liste neu.");
-        }
+        boolean following = Boolean.TRUE.equals(d.following()) && t.seriesId != null;
+        if (following && (!creator || !Objects.equals(oldRule, d.recurrence())))
+            throw new ApiError(400, "Nur der Ersteller kann die Serie mit gleicher Wiederholung ändern.");
+        if (t.seriesId != null && d.recurrence() != null && !Objects.equals(oldRule, d.recurrence()))
+            throw new ApiError(400, "Bitte lege für einen anderen Rhythmus eine neue Serie an.");
+        var previousSteps = t.subtasks.stream().map(s -> new SubtaskView(s.title, s.done)).toList();
+        t.dueTime = d.dueTime();
         t.updatedAt = clock.instant();
         if (id == null) {
             t.owner = accounts.getReferenceById(owner);
@@ -188,26 +197,22 @@ class TaskService {
                 t.subtasks.add(new Subtask(title, Boolean.TRUE.equals(sd.done())));
             }
         }
-        if (rollForward) {
-            // Aufgabe bleibt offen, der Termin springt zum nächsten Tag der Regel; "heute" nach Berliner Zeit
-            LocalDate today = LocalDate.ofInstant(clock.instant(), ZONE);
-            t.done = false;
-            try {
-                t.dueDate = Recurrence.next(d.recurrence(), t.recurrenceAnchor, oldDue, today);
-            } catch (IllegalStateException | DateTimeException e) {
-                // Defensiv: kein 500, falls die Berechnung trotz Datumsgrenze scheitert.
-                throw new ApiError(400, "Der nächste Termin kann nicht berechnet werden.");
-            }
-            for (Subtask s : t.subtasks) s.done = false;
-            t.lastCompletedAt = clock.instant();
+        if (t.done && !wasDone && t.recurrence != null) t.lastCompletedAt = clock.instant();
+        if (t.recurrence != null && t.seriesId == null) {
+            t = series.start(t, d.recurrenceUntil(), d.recurrenceCount(), isNew ? d.requestId() : null);
+        } else if (following) {
+            boolean changed = !previousSteps.equals(t.subtasks.stream().map(s -> new SubtaskView(s.title, s.done)).toList());
+            series.updateFollowing(t, oldDue, changed, wasDone != t.done);
+        } else if (t.recurrence == null) {
+            t.seriesId = null;
+            t.slotDate = null;
         }
-        // View innerhalb der Transaktion bauen (open-in-view=false): die Untertasks sind LAZY.
         return new View(tasks.save(t), owner, teamNames(owner));
     }
-    public void delete(UUID owner, long id) {
-        Task t = visible(owner, id);
-        // Sichtbar, aber von jemand anderem erstellt: Mitglieder dürfen nicht löschen (403, nicht 404).
+    public void delete(UUID owner, long id, boolean following) {
+        Task t = lockedVisible(owner, id);
         if (!owner.equals(t.ownerId)) throw new ApiError(403, "Nur wer die Aufgabe erstellt hat, darf sie löschen.");
-        tasks.delete(t);
+        if (following && t.seriesId != null) series.truncate(t);
+        else tasks.delete(t);
     }
 }

@@ -7,7 +7,9 @@ import org.hibernate.annotations.BatchSize;
 
 @Entity
 // Indizes auf den Fremdschlüsselspalten: Sichtbarkeitsabfragen filtern nach Besitzer, Gruppe und Liste.
-@Table(name = "task", indexes = {
+@Table(name = "task", uniqueConstraints = {
+        @UniqueConstraint(name="uq_task_slot", columnNames={"series_id","slot_date"}),
+        @UniqueConstraint(name="uq_task_request", columnNames={"owner_id","request_id"})}, indexes = {
         @Index(name = "idx_task_owner", columnList = "owner_id"),
         @Index(name = "idx_task_team", columnList = "team_id"),
         @Index(name = "idx_task_category", columnList = "category_id")})
@@ -39,8 +41,27 @@ public class Task {
     @Column(length = 2000)
     String description;
     boolean done;
+    @Convert(converter = TaskPriorityConverter.class)
     String priority;
+    // Bestehende Render-Tabellen verlangen auch diese Spalten beim Schreiben.
+    private String title;
+    private String status;
+    @PrePersist @PreUpdate
+    void synchronizeLegacyColumns() {
+        title = name;
+        status = done ? "DONE" : "OPEN";
+    }
     LocalDate dueDate;
+    String dueTime;
+    UUID seriesId;
+    // Unveränderlicher Serientermin, auch wenn ein einzelnes Vorkommen verschoben wird.
+    LocalDate slotDate;
+    // Nur interne Vorlagen tragen den Cursor des nächsten noch nicht erzeugten Termins.
+    Boolean seriesTemplate;
+    UUID requestId;
+    LocalDate nextSlot;
+    // Verschiebung der zukünftigen Fälligkeiten relativ zum ursprünglichen Serienraster.
+    Long shiftDays;
     // Wiederholungsregel (daily|weekly|monthly|yearly), null = keine Wiederholung. Alle drei neuen Spalten sind
     // bewusst nullable, damit ddl-auto=update sie auch bei Bestandsdaten anlegen kann.
     String recurrence;

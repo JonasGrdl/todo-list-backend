@@ -115,10 +115,10 @@ class AuthController {
         UUID id = (UUID) auth.getPrincipal();
         limits.check("password:" + id, 8, 600);
         Account a = accounts.lock(id).orElseThrow();
-        if (!length(input.currentPassword(), 15, 128) || !passwords.matches(input.currentPassword(), a.passwordHash))
+        if (!length(input.currentPassword(), 1, 128) || !passwords.matches(input.currentPassword(), a.passwordHash))
             throw new ApiError(400, "Das aktuelle Passwort ist falsch.");
-        if (!length(input.newPassword(), 15, 128))
-            throw new ApiError(400, "Das Passwort muss 15–128 Zeichen lang sein.");
+        if (!length(input.newPassword(), 8, 128))
+            throw new ApiError(400, "Das Passwort muss 8–128 Zeichen lang sein.");
         a.passwordHash = passwords.encode(input.newPassword());
         a.credentialsVersion = (a.credentialsVersion == null ? 0L : a.credentialsVersion) + 1;
         req.changeSessionId();
@@ -136,7 +136,7 @@ class AuthController {
         UUID id = (UUID) auth.getPrincipal();
         limits.check("delete:" + id, 8, 600);
         Account a = accounts.findById(id).orElseThrow();
-        if (!length(input.password(), 15, 128) || !passwords.matches(input.password(), a.passwordHash))
+        if (!length(input.password(), 1, 128) || !passwords.matches(input.password(), a.passwordHash))
             throw new ApiError(400, "Das Passwort ist falsch.");
         accountDeletion.delete(id);
         var session = req.getSession(false);
@@ -150,8 +150,8 @@ class AuthController {
     void register(@Valid @RequestBody Register input, HttpServletRequest req) {
         limits.check("mail:" + req.getRemoteAddr(), 20, 3600);
         String name = displayName(input.displayName());
-        if (!length(input.password(), 15, 128))
-            throw new ApiError(400, "Das Passwort muss 15–128 Zeichen lang sein.");
+        if (!length(input.password(), 8, 128))
+            throw new ApiError(400, "Das Passwort muss 8–128 Zeichen lang sein.");
         Account a = new Account();
         a.email = input.email();
         a.displayName = name;
@@ -191,7 +191,7 @@ class AuthController {
         limits.check("login:" + req.getRemoteAddr() + ":" + input.email(), 8, 600);
         limits.check("account-login:" + input.email(), 80, 600);
         Account a = accounts.findByEmail(input.email()).orElse(null);
-        if (!length(input.password(), 15, 128) || !passwords.matches(input.password(), a == null ? dummyHash : a.passwordHash) || a == null)
+        if (!length(input.password(), 1, 128) || !passwords.matches(input.password(), a == null ? dummyHash : a.passwordHash) || a == null)
             throw new ApiError(401, "E-Mail-Adresse oder Passwort ist falsch.");
         var old = req.getSession(false);
         if (old != null) old.invalidate();

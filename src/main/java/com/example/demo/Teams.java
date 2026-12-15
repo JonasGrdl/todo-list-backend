@@ -22,16 +22,3 @@ interface Teams extends JpaRepository<Team, Long> {
     @Query("select t.id from Team t where t.ownerId = :owner")
     List<Long> idsByOwner(@Param("owner") UUID owner);
 }
-
-/** Datenbankzugriff für Mitgliedschaften und Einladungen. */
-interface Memberships extends JpaRepository<Membership, Long> {
-    List<Membership> findByAccountIdAndStatus(UUID account, String status);
-    List<Membership> findByAccountId(UUID account);
-    List<Membership> findByTeamId(Long team);
-    // Alle Mitglieder mehrerer Gruppen in einer Abfrage (verhindert N+1 beim Auflisten).
-    List<Membership> findByTeamIdIn(Collection<Long> teams);
-    Optional<Membership> findByTeamIdAndAccountIdAndStatus(Long team, UUID account, String status);
-    Optional<Membership> findByTeamIdAndEmail(Long team, String email);
-    List<Membership> findByEmailAndStatus(String email, String status);
-    long countByTeamId(Long team);
-}

@@ -37,6 +37,7 @@ class AccountDeletion {
      */
     @Transactional
     void delete(UUID id) {
+        accounts.lock(id).orElseThrow();
         // 1. Eigene Aufgaben per Entity-Löschung (so gehen auch die Untertasks mit).
         tasks.deleteAll(tasks.findByOwner_Id(id));
         // 2. Geleitete Gruppen. Bewusst nur IDs lesen: Die Team-Objekte liegen nach dem Laden der Aufgaben

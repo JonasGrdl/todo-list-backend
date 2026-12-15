@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.*;
  * entgegen und reicht sie an CategoryService weiter. Die angemeldete Nutzer-ID kommt aus der Session.
  */
 @RestController
-@RequestMapping("/categories")
+@RequestMapping({"/categories", "/todos/categories"})
 class CategoryController {
     private final CategoryService service;
     CategoryController(CategoryService service) { this.service = service; }
